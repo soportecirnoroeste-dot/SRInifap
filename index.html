@@ -50,7 +50,7 @@
                 </span>
             </div>
 
-            <div class="flex items-center gap-4 mt-15">
+            <div class="flex items-center gap-4 mt-4">
                 <div class="flex items-center gap-1.5 hidden sm:flex whitespace-nowrap">
                     <p class="text-[10px] text-stone-400 font-semibold tracking-wider">Sesión Activa:</p>
                     <p id="user-display-name" class="text-xs font-bold text-stone-700 uppercase">Cargando usuario...</p>
@@ -261,7 +261,7 @@
     <footer class="w-full bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-400">
         <p>INIFAP &copy; <span id="anio-actual"></span> - Todos los derechos reservados.</p>
         <p class="mt-0.5 text-[11px] text-slate-400">
-            Fecha y hora de actualización: <span id="fecha-actualizacion">...</span> - Productivo
+            Fecha y hora de actualización: <span id="fecha-actualizacion">...</span> - Previo
         </p>
     </footer>
 
@@ -282,7 +282,7 @@
                     minute: '2-digit'
                 });
 
-            fetch('https://api.github.com/repos/soportecirnoroeste-dot/SRInifap/commits?per_page=1')
+            fetch('https://api.github.com/repos/soportecirnoroeste-dot/SRInifapCIRNOPrev/commits?per_page=1')
                 .then((res) => (res.ok ? res.json() : Promise.reject()))
                 .then((commits) => {
                     const iso = commits?.[0]?.commit?.committer?.date;
