@@ -1,0 +1,954 @@
+// ==========================================
+// CONTROL DE SPINNER / OVERLAY DE CARGA
+// ==========================================
+window.mostrarAlertaSistema = function(mensaje, titulo = 'SISTEMA REGIONAL INTERNO', onAceptar = null) {
+    const modal = document.getElementById('modal-aviso-sistema');
+    const elTitulo = document.getElementById('aviso-sistema-titulo');
+    const elMensaje = document.getElementById('aviso-sistema-mensaje');
+    const btnAceptar = document.getElementById('btn-aviso-sistema-aceptar');
+
+    if (!modal || !elMensaje || !btnAceptar) {
+        alert(mensaje);
+        if (typeof onAceptar === 'function') onAceptar();
+        return;
+    }
+
+    if (elTitulo) elTitulo.textContent = titulo;
+    elMensaje.textContent = String(mensaje || '');
+
+    btnAceptar.onclick = () => {
+        window.cerrarAvisoSistema();
+        if (typeof onAceptar === 'function') onAceptar();
+    };
+
+    modal.style.display = 'flex';
+};
+
+window.cerrarAvisoSistema = function() {
+    const modal = document.getElementById('modal-aviso-sistema');
+    if (modal) modal.style.display = 'none';
+};
+
+function mostrarCarga() {
+    const overlay = document.getElementById('loading-overlay');
+    if (overlay) overlay.style.display = 'flex';
+}
+
+function ocultarCarga() {
+    const overlay = document.getElementById('loading-overlay');
+    if (overlay) overlay.style.display = 'none';
+}
+
+// ==========================================
+// 0. FUNCIÓN AUXILIAR DE MAYÚSCULAS
+// ==========================================
+function convertirObjetoAMayusculas(datos) {
+    let datosMayus = {};
+    for (let key in datos) {
+        if (typeof datos[key] === 'string' && key !== 'pass' && key !== 'email') {
+            datosMayus[key] = datos[key].toUpperCase();
+        } else {
+            datosMayus[key] = datos[key];
+        }
+    }
+    return datosMayus;
+}
+
+// ==========================================
+// 1. CONTROLADOR DE ACCESO (AUTH GUARD)
+// ==========================================
+const AuthGuard = {
+    verificarAcceso: () => {
+        const usuarioSesion = localStorage.getItem('usuario_sesion');
+        const paginaActual = window.location.pathname;
+        const queryActual = window.location.search;
+        const rutaCompletaActual = paginaActual + queryActual;
+
+        if (!usuarioSesion && !paginaActual.includes('login.html')) {
+            window.location.href = 'login.html';
+        } else if (usuarioSesion && paginaActual.includes('login.html')) {
+            window.location.href = 'index.html';
+        } else {
+            document.body.classList.add('auth-checked');
+
+            const labelUser = document.getElementById('user-display-name');
+            if (labelUser) {
+                let nombreReal = 'Usuario';
+                try {
+                    const usuarioActivoObj = JSON.parse(localStorage.getItem('usuarioActivo') || '{}');
+                    nombreReal = localStorage.getItem('session_userName') ||
+                        usuarioActivoObj.userName ||
+                        usuarioActivoObj.nombre ||
+                        usuarioActivoObj.usuario ||
+                        localStorage.getItem('nombre_usuario') ||
+                        localStorage.getItem('usuario_sesion') ||
+                        'Usuario';
+                } catch (e) {
+                    nombreReal = localStorage.getItem('session_userName') || localStorage.getItem('usuario_sesion') || 'Usuario';
+                }
+                labelUser.textContent = nombreReal;
+            }
+
+            if (!paginaActual.includes('login.html')) {
+                sessionStorage.setItem('ultima_ruta_completa', rutaCompletaActual);
+
+                if (paginaActual.includes('index.html') || paginaActual.endsWith('/')) {
+                    SistemaGlobal.init();
+                } else if (paginaActual.includes('main.html')) {
+                    SistemaGlobal.inicializarMain();
+                }
+            }
+        }
+    }
+};
+
+// ==========================================
+// 2. NÚCLEO CENTRAL DEL SISTEMA
+// ==========================================
+const SistemaGlobal = {
+    datos: null,
+
+    obtenerNumeroEmpleadoActual() {
+        let usuarioActivoObj = {};
+        try { usuarioActivoObj = JSON.parse(localStorage.getItem('usuarioActivo') || sessionStorage.getItem('usuarioActivo') || '{}'); } catch (e) { }
+
+        return String(
+            sessionStorage.getItem('session_noEmp') ||
+            localStorage.getItem('session_noEmp') ||
+            usuarioActivoObj.noEmp ||
+            usuarioActivoObj.noEmpleado ||
+            usuarioActivoObj.SRIEmpNum ||
+            usuarioActivoObj.SRIPerNumE ||
+            usuarioActivoObj.numEmp ||
+            localStorage.getItem('usuario_sesion') ||
+            ''
+        ).trim();
+    },
+
+    esMapaPermisosValido(obj) {
+        return !!(
+            obj &&
+            typeof obj === 'object' &&
+            !Array.isArray(obj) &&
+            obj.success !== false &&
+            !obj.message &&
+            !obj.error
+        );
+    },
+
+    async inicializarMain() {
+        const noEmp = this.obtenerNumeroEmpleadoActual();
+        const [permisosUsuario] = await Promise.all([
+            this.resolverPermisosUsuario(noEmp),
+            this.asegurarCatalogosCargados()
+        ]);
+        window.userPermisosCache = permisosUsuario;
+        window.userNoEmpCache = noEmp;
+        await this.actualizarEncabezadoRegional();
+    },
+
+    async asegurarCatalogosCargados() {
+        const datosEnCache = localStorage.getItem('sistema_cache_datos');
+        const tiempoCache = localStorage.getItem('sistema_cache_tiempo');
+        const ahora = new Date().getTime();
+
+        if (datosEnCache && tiempoCache && (ahora - Number(tiempoCache) < 30 * 60 * 1000)) {
+            try {
+                const parseado = JSON.parse(datosEnCache);
+                const depsCache = parseado?.departamentos || parseado?.modulos || [];
+                const subsCache = parseado?.submodulos || [];
+
+                if (depsCache.length > 0 && subsCache.length > 0) {
+                    this.datos = parseado;
+                    window.allSubModulosData = subsCache;
+                    window.allModulosData = depsCache;
+                    return parseado;
+                }
+            } catch (e) { }
+        }
+
+        if (typeof window.callAppsScript === 'function') {
+            try {
+                const respuestaRed = await window.callAppsScript("obtenerDatosSistema");
+                if (respuestaRed) {
+                    const depsRed = respuestaRed.departamentos || respuestaRed.modulos || [];
+                    const subsRed = respuestaRed.submodulos || [];
+                    window.allSubModulosData = subsRed;
+                    window.allModulosData = depsRed;
+                    if (depsRed.length > 0 || subsRed.length > 0) {
+                        this.guardarEnCache(respuestaRed);
+                    }
+                    this.datos = respuestaRed;
+                    return respuestaRed;
+                }
+            } catch (err) { }
+        }
+
+        return this.datos || { departamentos: [], submodulos: [], regionales: [], campos: [] };
+    },
+
+    async actualizarEncabezadoRegional() {
+        const labelRegional = document.getElementById('user-regional-display');
+        if (!labelRegional) return;
+
+        let usuarioActivoObjTemp = {};
+        try { usuarioActivoObjTemp = JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { }
+
+        let claveRegUser = String(
+            usuarioActivoObjTemp.SRIRegId ||
+            usuarioActivoObjTemp.sriregid ||
+            usuarioActivoObjTemp.claveReg ||
+            usuarioActivoObjTemp.regId ||
+            localStorage.getItem('session_regId') ||
+            ''
+        ).trim();
+
+        let regionales = [];
+        try {
+            const cacheRaw = localStorage.getItem('sistema_cache_datos');
+            if (cacheRaw) {
+                const cacheParsed = JSON.parse(cacheRaw);
+                regionales = cacheParsed?.regionales || [];
+            }
+        } catch (e) { }
+
+        if ((!regionales || regionales.length === 0) && typeof window.callAppsScript === 'function') {
+            try {
+                const resp = await window.callAppsScript('obtenerDatosSistema');
+                if (resp && Array.isArray(resp.regionales)) {
+                    regionales = resp.regionales;
+                }
+            } catch (e) { }
+        }
+
+        if (!claveRegUser && regionales.length > 0) {
+            claveRegUser = String(
+                regionales[0].SRIRegId ||
+                regionales[0].sriregid ||
+                regionales[0].claveReg ||
+                regionales[0].regId || ''
+            ).trim();
+        }
+
+        this.renderizarRegional(claveRegUser, regionales);
+    },
+
+    async resolverPermisosUsuario(noEmp) {
+        if (window.AppPermisos && typeof window.AppPermisos.obtenerMapa === 'function') {
+            const mapaApp = window.AppPermisos.obtenerMapa();
+            if (this.esMapaPermisosValido(mapaApp) && Object.keys(mapaApp).length > 0) {
+                return mapaApp;
+            }
+        }
+
+        try {
+            const rawSession = sessionStorage.getItem('sri_permisos_usuario');
+            if (rawSession) {
+                const parsedSession = JSON.parse(rawSession);
+                if (this.esMapaPermisosValido(parsedSession) && Object.keys(parsedSession).length > 0) {
+                    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+                        window.AppPermisos.guardar(parsedSession);
+                    }
+                    return parsedSession;
+                }
+            }
+            const rawLocal = localStorage.getItem('sri_permisos_usuario');
+            if (rawLocal) {
+                const parsedLocal = JSON.parse(rawLocal);
+                if (this.esMapaPermisosValido(parsedLocal) && Object.keys(parsedLocal).length > 0) {
+                    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+                        window.AppPermisos.guardar(parsedLocal);
+                    }
+                    return parsedLocal;
+                }
+            }
+        } catch (e) { }
+
+        if (noEmp && typeof window.callAppsScript === 'function') {
+            try {
+                const respMatriz = await window.callAppsScript('obtenerMatrizSisPermisos', { numEmp: String(noEmp).trim() });
+                const mapa = (respMatriz && respMatriz.success && respMatriz.permisos && typeof respMatriz.permisos === 'object')
+                    ? respMatriz.permisos
+                    : (this.esMapaPermisosValido(respMatriz) ? respMatriz : {});
+                if (Object.keys(mapa).length > 0) {
+                    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+                        window.AppPermisos.guardar(mapa);
+                    }
+                    try {
+                        sessionStorage.setItem('sri_permisos_usuario', JSON.stringify(mapa));
+                        localStorage.setItem('sri_permisos_usuario', JSON.stringify(mapa));
+                    } catch (e) { }
+                    return mapa;
+                }
+            } catch (e) { }
+        }
+
+        return {};
+    },
+
+    async init() {
+        mostrarCarga();
+
+        try {
+            const noEmp = this.obtenerNumeroEmpleadoActual();
+
+            // Esperar ambos en paralelo antes de pintar cualquier tarjeta o filtro
+            const [datosReales, permisosUsuario] = await Promise.all([
+                this.asegurarCatalogosCargados(),
+                this.resolverPermisosUsuario(noEmp)
+            ]);
+
+            this.datos = datosReales || { departamentos: [], submodulos: [], regionales: [], campos: [] };
+            window.userPermisosCache = permisosUsuario;
+            window.userNoEmpCache = noEmp;
+
+            let usuarioActivoObjTemp = {};
+            try { usuarioActivoObjTemp = JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { }
+
+            const respuestaProcesada = this.procesarRespuestaServidor(this.datos) || {};
+
+            let claveRegUser = String(
+                usuarioActivoObjTemp.SRIRegId ||
+                usuarioActivoObjTemp.sriregid ||
+                usuarioActivoObjTemp.claveReg ||
+                usuarioActivoObjTemp.regId ||
+                localStorage.getItem('session_regId') ||
+                ''
+            ).trim();
+
+            if (!claveRegUser && Array.isArray(respuestaProcesada.regionales) && respuestaProcesada.regionales.length > 0) {
+                claveRegUser = String(
+                    respuestaProcesada.regionales[0].SRIRegId ||
+                    respuestaProcesada.regionales[0].sriregid ||
+                    respuestaProcesada.regionales[0].claveReg ||
+                    respuestaProcesada.regionales[0].regId || ''
+                ).trim();
+            }
+
+            if (typeof this.renderizarRegional === 'function') {
+                this.renderizarRegional(claveRegUser, respuestaProcesada.regionales || []);
+            }
+
+            if (typeof this.renderizarFiltroCampos === 'function') {
+                this.renderizarFiltroCampos(respuestaProcesada.campos || [], claveRegUser);
+            }
+
+            const fuenteModulos = respuestaProcesada.departamentos || respuestaProcesada.modulos || [];
+            window.allModulosData = fuenteModulos;
+
+            this.pintarTarjetasDepartamentos(fuenteModulos);
+        } finally {
+            ocultarCarga();
+        }
+    },
+
+    guardarEnCache(respuestaServidor) {
+        const deps = respuestaServidor.departamentos || respuestaServidor.modulos || [];
+        const subs = respuestaServidor.submodulos || [];
+        const datosReales = {
+            success: respuestaServidor.success !== undefined ? respuestaServidor.success : true,
+            departamentos: deps,
+            regionales: respuestaServidor.regionales || [],
+            campos: respuestaServidor.campos || [],
+            submodulos: subs
+        };
+
+        localStorage.setItem('sistema_cache_datos', JSON.stringify(datosReales));
+        localStorage.setItem('sistema_cache_tiempo', String(new Date().getTime()));
+        window.allSubModulosData = subs;
+        window.allModulosData = deps;
+    },
+
+    procesarRespuestaServidor(respuesta) {
+        if (!respuesta) return null;
+        if (typeof respuesta === 'string') {
+            try {
+                return JSON.parse(respuesta);
+            } catch (e) {
+                return respuesta;
+            }
+        }
+        return respuesta;
+    },
+
+    puedeVerEntradaPermiso(entrada) {
+        if (entrada === undefined || entrada === null) return false;
+        if (typeof entrada === 'object') {
+            if (entrada.ver !== undefined) return Number(entrada.ver) === 1;
+            const niv = Number(entrada.nivper ?? entrada.nivPer ?? entrada.SRIPermEm ?? entrada.nivel ?? 0) || 0;
+            return niv >= 1;
+        }
+        return Number(entrada) >= 1;
+    },
+
+    pintarTarjetasDepartamentos(listaDepartamentos) {
+        const contenedorMenu = document.getElementById('menu-dinamico-departamentos');
+        if (!contenedorMenu) return;
+
+        const permisosUsuario = this.esMapaPermisosValido(window.userPermisosCache)
+            ? window.userPermisosCache
+            : ((window.AppPermisos && typeof window.AppPermisos.obtenerMapa === 'function') ? window.AppPermisos.obtenerMapa() : {});
+
+        const submodulosCrudos = window.allSubModulosData || (this.datos && this.datos.submodulos) || [];
+        const submodulosTotales = submodulosCrudos.map(sub => ({
+            SRIModId: String(sub.SRIModId ?? sub.srimodid ?? sub.ClaveDep ?? sub.claveDep ?? '').trim(),
+            SRISubMId: String(sub.SRISubMId ?? sub.srisubmid ?? sub.SModClave ?? sub.sModClave ?? sub.id ?? '').trim(),
+            SRISubMDes: String(sub.SRISubMDes ?? sub.srimodmdes ?? sub.SRIModNom ?? sub.SModNom ?? 'Submódulo').trim(),
+            SRISubMIco: sub.SRISubMIco ?? sub.srisubmico ?? sub.SModIcon ?? sub.icono ?? ''
+        }));
+
+        let modulosFuente = listaDepartamentos;
+        if (!modulosFuente || modulosFuente.length === 0) {
+            modulosFuente = window.allModulosData || (this.datos && this.datos.modulos) || [];
+        }
+
+        let htmlAcumulado = '';
+
+        modulosFuente.forEach((dep) => {
+            const modId = String(dep.SRIModId ?? dep.srimodid ?? dep.claveDep ?? dep.id ?? '').trim();
+            const claveDep = String(dep.SRIModNomC ?? dep.srimodnomc ?? dep.nomCorDep ?? dep.claveDep ?? '').toUpperCase().trim();
+            const nombreDepReal = String(
+                dep.nomDep ||
+                dep.SRIModNom ||
+                dep.srimodnom ||
+                dep.SRIModDesc ||
+                dep.srimoddesc ||
+                dep.nombre ||
+                dep.descripcion ||
+                dep.ModNom ||
+                dep.Nombre ||
+                'Módulo'
+            );
+
+            let iconoSvgCrudo = dep.SRIModIcon || dep.srimodicon || dep.icono || '';
+            let iconoSvgHtml = '';
+
+            if (iconoSvgCrudo && iconoSvgCrudo.trim() !== '') {
+                iconoSvgHtml = iconoSvgCrudo.includes('width=')
+                    ? iconoSvgCrudo
+                    : iconoSvgCrudo.replace('<svg', '<svg width="24" height="24"');
+            } else {
+                iconoSvgHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
+            }
+
+            const submodulosDelModulo = submodulosTotales.filter(sub => {
+                return sub.SRIModId === modId || (claveDep && sub.SRIModId.toUpperCase() === claveDep);
+            });
+
+            const permisosMod =
+                permisosUsuario[modId] ||
+                permisosUsuario[Number(modId)] ||
+                (claveDep && permisosUsuario[claveDep]) ||
+                permisosUsuario[String(modId).toLowerCase()] ||
+                null;
+
+            const submodulosPermitidos = submodulosDelModulo.filter(sub => {
+                if (window.AppPermisos && typeof window.AppPermisos.puedeVerSubmodulo === 'function') {
+                    return window.AppPermisos.puedeVerSubmodulo(modId, sub.SRISubMId);
+                }
+                if (!permisosMod) return false;
+                if (typeof permisosMod === 'object') {
+                    const entradaSub = permisosMod[sub.SRISubMId] ?? permisosMod[Number(sub.SRISubMId)] ?? permisosMod[String(sub.SRISubMId)];
+                    return this.puedeVerEntradaPermiso(entradaSub);
+                }
+                return this.puedeVerEntradaPermiso(permisosMod);
+            });
+
+            if (submodulosPermitidos.length > 0) {
+                const destinoSlug = (claveDep || modId).toLowerCase();
+                htmlAcumulado += `
+                <button onclick="seleccionarModulo('${destinoSlug}', '${modId}', this)" 
+                    class="area-btn border-stone-200 flex flex-col items-center justify-center p-6 rounded-xl border hover:border-[#249444] hover:bg-emerald-50/50 transition-all text-center cursor-pointer group shadow-sm bg-white">
+                    <div class="w-12 h-12 rounded-xl bg-emerald-50 text-[#249444] flex items-center justify-center group-hover:bg-[#249444] group-hover:text-white transition-all mb-3 shadow-inner [&>svg]:w-6 [&>svg]:h-6">
+                        ${iconoSvgHtml}
+                    </div>
+                    <span class="uppercase text-xs font-bold text-stone-700 group-hover:text-[#249444] tracking-wide">${nombreDepReal}</span>
+                    <span class="text-[10px] text-stone-400 mt-1">${submodulosPermitidos.length} submódulos disponibles</span>
+                </button>`;
+            }
+        });
+
+        if (!htmlAcumulado) {
+            contenedorMenu.innerHTML = '<p class="text-xs text-stone-400 col-span-full text-center py-8">No hay módulos disponibles con permisos asignados para este usuario.</p>';
+            return;
+        }
+
+        contenedorMenu.innerHTML = htmlAcumulado;
+    },
+
+    renderizarRegional(claveReg, regionales) {
+        const listaReg = Array.isArray(regionales) ? regionales : [];
+        const infoRegional = listaReg.find(r => {
+            const rId = String(r.SRIRegId ?? r.sriregid ?? r.claveReg ?? r.regId ?? '').trim();
+            return claveReg && rId.toLowerCase() === String(claveReg).toLowerCase();
+        }) || listaReg[0] || null;
+
+        const idFinal = String(
+            claveReg ||
+            (infoRegional && (infoRegional.SRIRegId ?? infoRegional.sriregid ?? infoRegional.claveReg ?? infoRegional.regId)) ||
+            ''
+        ).trim();
+
+        const nombreRegionalOficial = infoRegional
+            ? String(infoRegional.SRIRegNom || infoRegional.sriregnom || infoRegional.regional || infoRegional.nombre || infoRegional.NomReg || '').trim()
+            : '';
+
+        const labelRegional = document.getElementById('user-regional-display');
+        if (labelRegional) {
+            if (idFinal && nombreRegionalOficial) {
+                labelRegional.textContent = `${idFinal} - ${nombreRegionalOficial}`;
+            } else {
+                labelRegional.textContent = idFinal || nombreRegionalOficial || 'REGIONAL NO ASIGNADA';
+            }
+        }
+    },
+
+    renderizarFiltroCampos(campos, claveReg) {
+        const listaCampos = Array.isArray(campos) ? campos : [];
+        const camposFiltradosPorReg = claveReg
+            ? listaCampos.filter(c => {
+                const regC = String(c.SRIRegId ?? c.sriregid ?? c.claveReg ?? c.regId ?? '').trim();
+                return regC.toLowerCase() === String(claveReg).toLowerCase();
+            })
+            : listaCampos;
+
+        const camposDeLaRegional = camposFiltradosPorReg.length > 0 ? camposFiltradosPorReg : listaCampos;
+
+        const selectFiltro = document.getElementById('filtro-campos-regional');
+        const labelCampo = document.getElementById('user-campo-display');
+
+        let usuarioActivoObjTemp = {};
+        try { usuarioActivoObjTemp = JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { }
+
+        const claveCentroUser = String(
+            localStorage.getItem('centro_activo_actual') ||
+            usuarioActivoObjTemp.SRICenId ||
+            usuarioActivoObjTemp.sricenid ||
+            usuarioActivoObjTemp.claveCentro ||
+            usuarioActivoObjTemp.cenId ||
+            usuarioActivoObjTemp.centroId ||
+            usuarioActivoObjTemp.campoId ||
+            ''
+        ).trim();
+
+        const campoEncontrado = camposDeLaRegional.find(campo => {
+            const cId = String(campo.SRICenId ?? campo.sricenid ?? campo.claveCentro ?? campo.cenId ?? campo.centroId ?? '').trim();
+            return claveCentroUser && cId.toLowerCase() === claveCentroUser.toLowerCase();
+        });
+
+        let textoCampoActivo = 'NO ASIGNADO';
+        if (campoEncontrado) {
+            const cIdFinal = String(campoEncontrado.SRICenId ?? campoEncontrado.sricenid ?? campoEncontrado.claveCentro ?? campoEncontrado.cenId ?? '').trim();
+            const cNomFinal = String(
+                campoEncontrado.SRICenNom ||
+                campoEncontrado.sricennom ||
+                campoEncontrado.centro ||
+                campoEncontrado.nombreCentro ||
+                campoEncontrado.NomCentro ||
+                campoEncontrado.nombre ||
+                ''
+            ).trim();
+            textoCampoActivo = cNomFinal ? `${cIdFinal} - ${cNomFinal}` : cIdFinal;
+        } else if (claveCentroUser) {
+            textoCampoActivo = claveCentroUser;
+        } else if (camposDeLaRegional.length === 1) {
+            const unico = camposDeLaRegional[0];
+            const uId = String(unico.SRICenId ?? unico.sricenid ?? unico.claveCentro ?? unico.cenId ?? '').trim();
+            const uNom = String(unico.SRICenNom || unico.sricennom || unico.centro || unico.nombreCentro || unico.NomCentro || '').trim();
+            textoCampoActivo = (uId && uNom) ? `${uId} - ${uNom}` : (uId || uNom || 'NO ASIGNADO');
+        }
+
+        if (labelCampo) {
+            labelCampo.textContent = textoCampoActivo;
+        }
+
+        if (selectFiltro) {
+            selectFiltro.innerHTML = '<option value="">Seleccionar campo</option>';
+            camposDeLaRegional.forEach(campo => {
+                const cId = String(campo.SRICenId ?? campo.sricenid ?? campo.claveCentro ?? campo.cenId ?? campo.centroId ?? '').trim();
+                const cNom = String(
+                    campo.SRICenNom ||
+                    campo.sricennom ||
+                    campo.centro ||
+                    campo.nombreCentro ||
+                    campo.NomCentro ||
+                    campo.nombre ||
+                    ''
+                ).trim();
+
+                selectFiltro.innerHTML += `<option value="${cId}">${cId}${cNom ? ' - ' + cNom : ''}</option>`;
+            });
+
+            if (claveCentroUser) {
+                selectFiltro.value = claveCentroUser;
+            }
+
+            const permisosCache = window.userPermisosCache || {};
+            const nivelPermisoEm = Number(
+                usuarioActivoObjTemp.SRIPermEm ||
+                usuarioActivoObjTemp.permisoEm ||
+                permisosCache.SRIPermEm ||
+                permisosCache.nivel ||
+                0
+            );
+
+            if (nivelPermisoEm === 5) {
+                if (labelCampo) labelCampo.classList.add('hidden');
+                selectFiltro.classList.remove('hidden', 'opacity-50', 'cursor-not-allowed', 'bg-stone-100');
+                selectFiltro.removeAttribute('disabled');
+            } else {
+                if (labelCampo) labelCampo.classList.remove('hidden');
+                selectFiltro.classList.add('hidden');
+            }
+        }
+    },
+
+    filtrarPorCampo(claveCentroSeleccionado) {
+        if (!this.datos || !this.datos.departamentos) return;
+
+        let usuarioActivoObj = {};
+        try { usuarioActivoObj = JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { }
+
+        let claveRegUsuario = String(
+            usuarioActivoObj.SRIRegId ||
+            usuarioActivoObj.claveReg ||
+            ''
+        ).trim();
+
+        const departamentosDeLaRegional = this.datos.departamentos.filter(dep => {
+            const regDep = String(dep.SRIRegId || dep.claveReg || '').trim();
+            return !claveRegUsuario || regDep.toLowerCase() === claveRegUsuario.toLowerCase();
+        });
+
+        if (!claveCentroSeleccionado) {
+            this.pintarTarjetasDepartamentos(departamentosDeLaRegional);
+        } else {
+            const filtrados = departamentosDeLaRegional.filter(dep => {
+                const cenDep = String(dep.SRICenId || dep.claveCentro || '').trim();
+                return cenDep === String(claveCentroSeleccionado).trim();
+            });
+            this.pintarTarjetasDepartamentos(filtrados);
+        }
+    },
+
+    seleccionarDepartamento(NomCorDep, elementoBtn) {
+        document.querySelectorAll('.area-btn').forEach(btn => {
+            btn.classList.remove('border-[#249444]', 'bg-emerald-50/80', 'shadow-sm');
+            btn.classList.add('border-stone-200');
+            let divIcon = btn.querySelector('div');
+            if (divIcon) {
+                divIcon.classList.remove('bg-[#249444]', 'text-white');
+                divIcon.classList.add('bg-emerald-50', 'text-[#249444]');
+            }
+        });
+
+        elementoBtn.classList.remove('border-stone-200');
+        elementoBtn.classList.add('border-[#249444]', 'bg-emerald-50/80', 'shadow-sm');
+        let iconoDiv = elementoBtn.querySelector('div');
+        if (iconoDiv) {
+            iconoDiv.classList.remove('bg-emerald-50', 'text-[#249444]');
+            iconoDiv.classList.add('bg-[#249444]', 'text-white');
+        }
+
+        const deptoKey = NomCorDep.toString().toLowerCase().trim().replace(/\s+/g, '');
+        sessionStorage.setItem('depto_activo', deptoKey);
+
+        setTimeout(() => {
+            window.location.href = `main.html?depto=${deptoKey}`;
+        }, 150);
+    }
+};
+
+// ==========================================
+// 3. PUENTES GLOBALES PARA EL HTML
+// ==========================================
+function filtrarPorCampoRegional(claveCentro) {
+    if (claveCentro) {
+        localStorage.setItem('centro_activo_actual', String(claveCentro).trim());
+    } else {
+        localStorage.removeItem('centro_activo_actual');
+    }
+    SistemaGlobal.filtrarPorCampo(claveCentro);
+}
+
+function seleccionarDepartamento(NomCorDep, elementoBtn) {
+    SistemaGlobal.seleccionarDepartamento(NomCorDep, elementoBtn);
+}
+
+function seleccionarModulo(claveDep, modId, elementoBtn) {
+    SistemaGlobal.seleccionarDepartamento(claveDep, elementoBtn);
+}
+
+// ==========================================
+// 4. DISPARADOR ÚNICO DE INICIO
+// ==========================================
+document.addEventListener('DOMContentLoaded', () => {
+    AuthGuard.verificarAcceso();
+
+    const deptoGuardado = sessionStorage.getItem('depto_activo');
+    const urlParams = new URLSearchParams(window.location.search);
+    if (!urlParams.get('depto') && deptoGuardado && window.location.pathname.includes('main.html')) {
+        window.history.replaceState({}, '', `main.html?depto=${deptoGuardado}`);
+    }
+});
+
+// ==========================================
+// UTILIDAD CENTRALIZADA PARA SUBMÓDULOS DINÁMICOS
+// ==========================================
+window.AppConfigUtils = {
+    crearOpcionesDinamicas(claveDepDepto, deptoKey) {
+        let fuenteDatos = window.allSubModulosData || (SistemaGlobal.datos && SistemaGlobal.datos.submodulos);
+
+        if (!fuenteDatos || !Array.isArray(fuenteDatos)) {
+            try {
+                const cacheRaw = localStorage.getItem('sistema_cache_datos');
+                if (cacheRaw) {
+                    const parsed = JSON.parse(cacheRaw);
+                    fuenteDatos = parsed?.submodulos || [];
+                    window.allSubModulosData = fuenteDatos;
+                }
+            } catch (e) { }
+        }
+
+        if (!fuenteDatos || !Array.isArray(fuenteDatos)) {
+            return [];
+        }
+
+        const submodulosFiltrados = fuenteDatos.filter(item => {
+            const depModId = String(item.SRIModId || item.srimodid || '').trim();
+            const depClaveDep = String(item.ClaveDep || item.sModClave || item.claveDep || item.SRIDepId || '').trim();
+            const depNomC = String(item.SRIModNomC || item.srimodnomc || '').trim();
+
+            const busqueda = String(claveDepDepto).trim().toUpperCase();
+
+            const coincideDepto =
+                depModId.toUpperCase() === busqueda ||
+                depClaveDep.toUpperCase() === busqueda ||
+                depNomC.toUpperCase() === busqueda ||
+                depModId.toLowerCase() === String(deptoKey).toLowerCase();
+
+            if (!coincideDepto) return false;
+
+            const idSub = String(item.SRISubMId || item.srisubmid || item.SModClave || item.sModClave || item.id || '').trim();
+            if (window.AppPermisos && typeof window.AppPermisos.puedeVerSubmodulo === 'function') {
+                return window.AppPermisos.puedeVerSubmodulo(depModId || claveDepDepto, idSub);
+            }
+            return true;
+        });
+
+        return submodulosFiltrados.map(sub => {
+            const idSheet = String(sub.SRISubMId || sub.srisubmid || sub.SModClave || sub.sModClave || sub.id);
+            const nombreSheet = String(sub.SRIModNom || sub.SRISubMDes || sub.srimodmdes || sub.SModNom || sub.sModNom || sub.nombre || 'Submódulo');
+            const iconoSheet = sub.SRISubMIco || sub.srisubmico || sub.SModIcon || sub.sModIcon || sub.icono || '';
+
+            const iconoPorDefecto = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='18' height='18' x='3' y='3' rx='2'/></svg>";
+
+            return {
+                id: idSheet,
+                title: nombreSheet,
+                icon: iconoSheet && iconoSheet.trim() !== "" ? iconoSheet : iconoPorDefecto,
+                action: `manejarAccionSeccion_${deptoKey}('${idSheet}')`
+            };
+        });
+    }
+};
+
+// ==========================================
+// MENÚ DESPLEGABLE DE SALIR Y CAMBIO DE CONTRASEÑA
+// ==========================================
+function toggleMenuSalir(event) {
+    if (event) event.stopPropagation();
+    const dropdown = document.getElementById('dropdown-salir');
+    if (!dropdown) return;
+    dropdown.classList.toggle('hidden');
+}
+
+document.addEventListener('click', (event) => {
+    const dropdown = document.getElementById('dropdown-salir');
+    const btn = document.getElementById('btn-menu-salir');
+    if (!dropdown || dropdown.classList.contains('hidden')) return;
+    if (btn && btn.contains(event.target)) return;
+    if (!dropdown.contains(event.target)) {
+        dropdown.classList.add('hidden');
+    }
+});
+
+function toggleVisibilidadPassword(inputId, iconoId) {
+    const input = document.getElementById(inputId);
+    const icono = document.getElementById(iconoId);
+    if (!input) return;
+
+    const mostrar = input.type === 'password';
+    input.type = mostrar ? 'text' : 'password';
+
+    if (icono) {
+        icono.innerHTML = mostrar
+            ? `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line>`
+            : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>`;
+    }
+}
+
+function validarReglasPassword(pass) {
+    const valor = String(pass || '');
+    return {
+        longitud: valor.length >= 8,
+        mayus: /[A-ZÁÉÍÓÚÑ]/.test(valor),
+        numero: /[0-9]/.test(valor),
+        signo: /[^A-Za-z0-9ÁÉÍÓÚáéíóúÑñ\s]/.test(valor)
+    };
+}
+
+function esPasswordSegura(pass) {
+    const r = validarReglasPassword(pass);
+    return r.longitud && r.mayus && r.numero && r.signo;
+}
+
+function actualizarEstiloRequisito(elementoId, cumplido, tieneTexto) {
+    const el = document.getElementById(elementoId);
+    if (!el) return;
+
+    const bullet = el.querySelector('span:first-child');
+    el.classList.remove('text-stone-500', 'text-emerald-700', 'text-red-500');
+
+    if (cumplido) {
+        el.classList.add('text-emerald-700');
+        if (bullet) bullet.textContent = '✓';
+    } else if (tieneTexto) {
+        el.classList.add('text-red-500');
+        if (bullet) bullet.textContent = '✕';
+    } else {
+        el.classList.add('text-stone-500');
+        if (bullet) bullet.textContent = '•';
+    }
+}
+
+function evaluarSeguridadPassword() {
+    const passNueva = document.getElementById('pass-nueva')?.value || '';
+    const tieneTexto = passNueva.length > 0;
+    const reglas = validarReglasPassword(passNueva);
+
+    actualizarEstiloRequisito('req-longitud', reglas.longitud, tieneTexto);
+    actualizarEstiloRequisito('req-mayus', reglas.mayus, tieneTexto);
+    actualizarEstiloRequisito('req-numero', reglas.numero, tieneTexto);
+    actualizarEstiloRequisito('req-signo', reglas.signo, tieneTexto);
+}
+
+function abrirModalCambiarPassword() {
+    const dropdown = document.getElementById('dropdown-salir');
+    if (dropdown) dropdown.classList.add('hidden');
+
+    const modal = document.getElementById('modal-cambiar-password');
+    const form = document.getElementById('form-cambiar-password');
+    const msg = document.getElementById('mensaje-cambio-password');
+
+    if (form) form.reset();
+
+    ['pass-actual', 'pass-nueva', 'pass-confirmar'].forEach((id) => {
+        const inp = document.getElementById(id);
+        if (inp) inp.type = 'password';
+    });
+
+    ['ojo-pass-actual', 'ojo-pass-nueva', 'ojo-pass-confirmar'].forEach((ojoId) => {
+        const ojo = document.getElementById(ojoId);
+        if (ojo) {
+            ojo.innerHTML = `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>`;
+        }
+    });
+
+    evaluarSeguridadPassword();
+
+    if (msg) {
+        msg.textContent = '';
+        msg.className = 'hidden text-xs font-semibold rounded-lg px-3 py-2';
+    }
+    if (modal) modal.style.display = 'flex';
+}
+
+function cerrarModalCambiarPassword() {
+    const modal = document.getElementById('modal-cambiar-password');
+    if (modal) modal.style.display = 'none';
+}
+
+function mostrarMensajePassword(texto, esExito) {
+    const msg = document.getElementById('mensaje-cambio-password');
+    if (!msg) return;
+    msg.textContent = texto;
+    msg.classList.remove('hidden');
+    msg.className = esExito
+        ? 'text-xs font-semibold rounded-lg px-3 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200'
+        : 'text-xs font-semibold rounded-lg px-3 py-2 bg-red-50 text-red-600 border border-red-200';
+}
+
+async function guardarNuevaPassword(event) {
+    event.preventDefault();
+
+    const passActual = document.getElementById('pass-actual')?.value || '';
+    const passNueva = document.getElementById('pass-nueva')?.value || '';
+    const passConfirmar = document.getElementById('pass-confirmar')?.value || '';
+    const btnGuardar = document.getElementById('btn-guardar-password');
+
+    evaluarSeguridadPassword();
+
+    if (!esPasswordSegura(passNueva)) {
+        mostrarMensajePassword(
+            'La nueva contraseña debe tener al menos 8 caracteres, incluir mayúsculas, 1 número y 1 signo especial.',
+            false
+        );
+        return;
+    }
+
+    if (passNueva !== passConfirmar) {
+        mostrarMensajePassword('La nueva contraseña y su confirmación no coinciden.', false);
+        return;
+    }
+
+    if (passActual === passNueva) {
+        mostrarMensajePassword('La nueva contraseña debe ser distinta a la actual.', false);
+        return;
+    }
+
+    const noEmp = SistemaGlobal.obtenerNumeroEmpleadoActual();
+
+    if (!noEmp) {
+        mostrarMensajePassword('No se pudo identificar el número de empleado de la sesión.', false);
+        return;
+    }
+
+    if (btnGuardar) {
+        btnGuardar.disabled = true;
+        btnGuardar.textContent = 'Guardando...';
+    }
+
+    try {
+        if (typeof window.callAppsScript !== 'function') {
+            mostrarMensajePassword('No está disponible el servicio de conexión.', false);
+            return;
+        }
+
+        const resp = await window.callAppsScript('cambiarPasswordUsuario', {
+            numEmp: noEmp,
+            noEmp: noEmp,
+            passActual: passActual,
+            passwordActual: passActual,
+            passNueva: passNueva,
+            nuevaPassword: passNueva
+        });
+
+        if (resp && resp.success) {
+            mostrarMensajePassword(resp.message || 'Contraseña actualizada correctamente.', true);
+            setTimeout(() => {
+                cerrarModalCambiarPassword();
+            }, 1200);
+        } else {
+            mostrarMensajePassword((resp && resp.message) || 'No se pudo actualizar la contraseña.', false);
+        }
+    } catch (err) {
+        mostrarMensajePassword('Error de comunicación al intentar cambiar la contraseña.', false);
+    } finally {
+        if (btnGuardar) {
+            btnGuardar.disabled = false;
+            btnGuardar.textContent = 'Guardar contraseña';
+        }
+    }
+}
+
