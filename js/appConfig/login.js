@@ -1,143 +1,348 @@
-<!DOCTYPE html>
-<html lang="es">
+// ========================================================
+// MÓDULO DE AUTENTICACIÓN - SISTEMA INIFAP
+// ========================================================
+const CLAVE_PERMISOS_SESION = 'sri_permisos_usuario';
 
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sistema INIFAP - Acceso</title>
-    <link rel="icon" href="./favicon.ico" type="image/x-icon">
-    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;700&display=swap"
-        rel="stylesheet">
-    <!-- Archivo CSS externo e independiente -->
-    <link rel="stylesheet" href="./css/styles.css">
-</head>
+function extraerMapaPermisos(fuente) {
+    if (!fuente || typeof fuente !== 'object' || Array.isArray(fuente)) return null;
+    if (fuente.success === false) return null;
 
-<body class="min-h-screen flex flex-col bg-[#F2F2F2] text-[#1A1A1B] font-['Plus_Jakarta_Sans',sans-serif]">
+    if (fuente.permisos && typeof fuente.permisos === 'object' && !Array.isArray(fuente.permisos)) {
+        return fuente.permisos;
+    }
+    if (fuente.permisosMap && typeof fuente.permisosMap === 'object' && !Array.isArray(fuente.permisosMap)) {
+        return fuente.permisosMap;
+    }
+    if (fuente.usuario && typeof fuente.usuario === 'object') {
+        if (fuente.usuario.permisos && typeof fuente.usuario.permisos === 'object') return fuente.usuario.permisos;
+        if (fuente.usuario.permisosMap && typeof fuente.usuario.permisosMap === 'object') return fuente.usuario.permisosMap;
+    }
 
-    <!-- Overlay de Carga -->
-    <div id="loading-overlay" style="display: none;"
-        class="fixed inset-0 z-[100] flex-col items-center justify-center bg-stone-900/60 backdrop-blur-sm">
-        <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-white mb-4"></div>
-        <p class="text-xs font-bold uppercase tracking-widest text-white">Conectando con el Sistema...</p>
-    </div>
+    const claves = Object.keys(fuente).filter(k => k !== 'success' && k !== 'message' && k !== 'error');
+    if (claves.length > 0 && claves.every(k => typeof fuente[k] === 'object' && fuente[k] !== null)) {
+        const soloDeptos = {};
+        claves.forEach(k => { soloDeptos[k] = fuente[k]; });
+        return soloDeptos;
+    }
 
-    <!-- Contenido Principal: Tarjeta de Acceso centrada -->
-    <main class="flex-grow flex items-center justify-center px-4 py-12">
-        <div class="w-full max-w-md bg-white p-8 rounded-2xl soft-shadow border border-[#249444]/10 shadow-xl">
+    return null;
+}
 
-            <form id="login-form" onsubmit="event.preventDefault(); AuthModule.ejecutarLogin();">
-                <!-- Logotipo INIFAP centrado y proporcionado simétricamente -->
-                <div class="mb-8 flex flex-col items-center justify-center text-center">
-                    <div class="inifap-logo-wrapper">
-                        <div class="logo-main">
-                            <span class="letter">i</span>
-                            <span class="letter kern-in">n</span>
-                            <span class="letter">i</span>
-                            <div class="f-container">
-                                <div class="seed"></div>
-                                <span class="letter">f</span>
-                            </div>
-                            <span class="letter">a</span>
-                            <span class="letter kern-ap">p</span>
-                        </div>
-                        <div class="logo-legend">
-                            Instituto Nacional de Investigaciones<br>
-                            Forestales, Agrícolas y Pecuarias
-                        </div>
-                    </div>
-                    <span class="text-2xl font-black text-[#249444] mt-8">SISTEMA REGIONAL INTERNO</span>
-                    <span id="badge-ambiente-login"
-                        class="hidden mt-1 text-xs font-extrabold uppercase tracking-[0.25em] text-amber-600">PREVIO</span>
-                </div>
+function guardarPermisosEnSesion(mapaPermisos) {
+    const mapaLimpio = (mapaPermisos && typeof mapaPermisos === 'object' && !Array.isArray(mapaPermisos) && mapaPermisos.success !== false)
+        ? mapaPermisos
+        : {};
 
-                <div class="space-y-4">
-                    <div class="mt-10">
-                        <label for="login-user"
-                            class="text-[11px] font-bold uppercase tracking-wider text-stone-500 block mb-1">Usuario</label>
-                        <input type="text" id="login-user" autocomplete="username" placeholder="Número de Empleado"
-                            class="w-full p-4 rounded-xl bg-stone-50 outline-none text-sm border border-stone-200 focus:border-[#249444] focus:bg-white transition-all">
-                    </div>
+    window.permisosUsuario = mapaLimpio;
+    window.permisosMapUsuario = mapaLimpio;
+    window.userPermisosCache = mapaLimpio;
 
-                    <div class="mt-10">
-                        <label for="login-pass"
-                            class="text-[11px] font-bold uppercase tracking-wider text-stone-500 block mb-1">Contraseña</label>
-                        <div class="password-container" style="position: relative; width: 100%;">
-                            <input type="password" id="login-pass" autocomplete="current-password"
-                                placeholder="Contraseña"
-                                class="w-full p-4 rounded-xl bg-stone-50 outline-none text-sm border border-stone-200 focus:border-[#249444] focus:bg-white transition-all"
-                                style="padding-right: 45px;">
+    try {
+        sessionStorage.setItem(CLAVE_PERMISOS_SESION, JSON.stringify(mapaLimpio));
+        localStorage.setItem(CLAVE_PERMISOS_SESION, JSON.stringify(mapaLimpio));
+    } catch (e) {
+        console.warn("No se pudieron persistir los permisos en storage:", e);
+    }
 
-                            <button type="button" id="btn-toggle-pass"
-                                style="position: absolute; right: 14px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: #6b7280; padding: 0; display: flex; align-items: center; z-index: 10;">
+    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+        window.AppPermisos.guardar(mapaLimpio);
+    }
+}
 
-                                <svg id="eye-open" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
-                                    viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                                    stroke-linecap="round" stroke-linejoin="round" style="pointer-events: none;">
-                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                    <circle cx="12" cy="12" r="3"></circle>
-                                </svg>
+function limpiarPermisosEnSesion() {
+    window.permisosUsuario = {};
+    window.permisosMapUsuario = {};
+    window.userPermisosCache = {};
 
-                                <svg id="eye-closed" xmlns="http://www.w3.org/2000/svg" width="20" height="20"
-                                    viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                                    stroke-linecap="round" stroke-linejoin="round"
-                                    style="display: none; pointer-events: none;">
-                                    <path
-                                        d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24">
-                                    </path>
-                                    <line x1="1" y1="1" x2="23" y2="23"></line>
-                                </svg>
-                            </button>
-                        </div>
-                    </div>
+    try {
+        sessionStorage.removeItem(CLAVE_PERMISOS_SESION);
+        localStorage.removeItem(CLAVE_PERMISOS_SESION);
+    } catch (e) { }
 
-                    <p id="login-error" class="text-rose-500 text-xs font-semibold hidden text-center"></p>
+    if (window.AppPermisos && typeof window.AppPermisos.limpiar === 'function') {
+        window.AppPermisos.limpiar();
+    }
+}
 
-                    <div class="pt-2">
-                        <button id="btn-ingresar" type="submit"
-                            class="w-full bg-[#249444] hover:bg-[#1e7a37] text-white font-bold py-4 rounded-xl text-sm uppercase tracking-wider transition-all shadow-md cursor-pointer">
-                            Ingresar al Sistema
-                        </button>
-                    </div>
-                </div>
-            </form>
-        </div>
-    </main>
+function limpiarCacheSistemaAnterior() {
+    try {
+        localStorage.removeItem('sistema_cache_datos');
+        localStorage.removeItem('sistema_cache_tiempo');
+        localStorage.removeItem('centro_activo_actual');
+        sessionStorage.removeItem('depto_activo');
 
-    <!-- Modal / Aviso propio del sistema -->
-    <div id="modal-aviso-sistema" style="display: none;"
-        class="fixed inset-0 z-[120] flex items-center justify-center bg-stone-900/50 backdrop-blur-xs px-4">
-        <div class="bg-white rounded-2xl shadow-2xl border border-stone-200 w-full max-w-sm p-5">
-            <div class="flex items-start justify-between gap-3 pb-2 mb-3 border-b border-stone-100">
-                <div>
-                    <h4 id="aviso-sistema-titulo" class="text-sm font-black text-[#249444] uppercase tracking-wide">
-                        SISTEMA REGIONAL INTERNO
-                    </h4>
-                    <p id="badge-ambiente-modal"
-                        class="hidden mt-0.5 text-[11px] font-bold uppercase tracking-[0.2em] text-amber-600">
-                        PREVIO
-                    </p>
-                </div>
-                <button type="button" onclick="cerrarAvisoSistema()"
-                    class="text-stone-400 hover:text-stone-700 text-lg font-bold leading-none cursor-pointer">&times;</button>
-            </div>
-            <p id="aviso-sistema-mensaje" class="text-xs font-medium text-stone-700 mb-4"></p>
-            <div class="flex justify-end">
-                <button id="btn-aviso-sistema-aceptar" type="button" onclick="cerrarAvisoSistema()"
-                    class="px-4 py-2 text-xs font-bold uppercase text-white bg-[#249444] hover:bg-emerald-700 rounded-lg cursor-pointer">
-                    ACEPTAR
-                </button>
-            </div>
-        </div>
-    </div>
+        const llavesLocal = Object.keys(localStorage);
+        llavesLocal.forEach((k) => {
+            if (k.startsWith('sistema_cache_datos_') || k.startsWith('sistema_cache_tiempo_')) {
+                localStorage.removeItem(k);
+            }
+        });
+    } catch (e) { }
+}
 
-    <script src="js/appConfig/ambiente.js" defer></script>
-    <script src="js/appConfig/api.js" defer></script>
-    <script src="js/appConfig/app.js" defer></script>
-    <script src="./js/appConfig/login.js" defer></script>
-</body>
+async function precargarDatosSistemaEnLogin(noEmp = '', regId = '') {
+    if (typeof window.callAppsScript !== 'function') return;
+    try {
+        const empLimpio = String(noEmp || '').trim();
+        const regLimpio = String(regId || '').trim();
+        const respuestaRed = await window.callAppsScript("obtenerDatosSistema", {
+            ...(empLimpio ? {
+                empAutor: empLimpio,
+                noEmpleadoSesion: empLimpio,
+                usuario: empLimpio
+            } : {})
+        });
+        if (respuestaRed && respuestaRed.success !== false) {
+            const deps = respuestaRed.departamentos || respuestaRed.modulos || [];
+            const subs = respuestaRed.submodulos || [];
+            if (deps.length > 0 || subs.length > 0) {
+                const datosReales = {
+                    success: true,
+                    departamentos: deps,
+                    regionales: respuestaRed.regionales || [],
+                    campos: respuestaRed.campos || [],
+                    submodulos: subs
+                };
+                const claveCache = `${empLimpio || 'anon'}_${regLimpio || 'sinreg'}`;
+                localStorage.setItem(`sistema_cache_datos_${claveCache}`, JSON.stringify(datosReales));
+                localStorage.setItem(`sistema_cache_tiempo_${claveCache}`, String(new Date().getTime()));
+            }
+        }
+    } catch (err) {
+        console.warn("No se pudo precargar catálogo en login, se cargará en index:", err);
+    }
+}
 
-</html>
-```[cite: 19]
+async function obtenerPermisosPostLogin(respuestaLogin, identificadorUsuario, noEmp) {
+    const directo = extraerMapaPermisos(respuestaLogin);
+    if (directo && Object.keys(directo).length > 0) {
+        return directo;
+    }
 
-Con este `login.html` y el `ambiente.js` con detección automática en ambos repositorios, al entrar a `/SRInifap/login.html` el badge quedará oculto en automático y al entrar a `/SRInifapCIRNOPrev/login.html` aparecerá `PREVIO`. ¿Te falta ajustar algún otro detalle antes de hacer `git push`?
+    const numEmpLimpio = String(noEmp || identificadorUsuario || '').trim();
+    if (!numEmpLimpio || typeof window.callAppsScript !== 'function') {
+        return {};
+    }
+
+    try {
+        const respMatriz = await window.callAppsScript('obtenerMatrizSisPermisos', {
+            numEmp: numEmpLimpio,
+            empAutor: numEmpLimpio,
+            noEmpleadoSesion: numEmpLimpio,
+            usuario: numEmpLimpio
+        });
+        const mapaMatriz = extraerMapaPermisos(respMatriz);
+        if (mapaMatriz && Object.keys(mapaMatriz).length > 0) {
+            return mapaMatriz;
+        }
+    } catch (err) {
+        console.warn("No se pudieron cargar permisos con obtenerMatrizSisPermisos:", err);
+    }
+
+    try {
+        const respColab = await window.callAppsScript('obtenerPermisosColaboradorSQL', {
+            usuario: numEmpLimpio,
+            numEmp: numEmpLimpio,
+            SRIEmpNum: numEmpLimpio,
+            empAutor: numEmpLimpio,
+            noEmpleadoSesion: numEmpLimpio
+        });
+        const mapaColab = extraerMapaPermisos(respColab);
+        if (mapaColab && Object.keys(mapaColab).length > 0) {
+            return mapaColab;
+        }
+    } catch (err2) {
+        console.warn("Respaldo obtenerPermisosColaboradorSQL omitido:", err2);
+    }
+
+    return {};
+}
+
+var AuthModule = {
+
+    togglePasswordVisibility: function () {
+        var passInput = document.getElementById('login-pass');
+        var eyeOpen = document.getElementById('eye-open');
+        var eyeClosed = document.getElementById('eye-closed');
+
+        if (!passInput) return;
+
+        if (passInput.type === 'password') {
+            passInput.type = 'text';
+            if (eyeOpen) eyeOpen.style.display = 'none';
+            if (eyeClosed) eyeClosed.style.display = 'block';
+        } else {
+            passInput.type = 'password';
+            if (eyeOpen) eyeOpen.style.display = 'block';
+            if (eyeClosed) eyeClosed.style.display = 'none';
+        }
+    },
+
+    ejecutarLogin: async function () {
+        if (window._loginEnProceso) return;
+        window._loginEnProceso = true;
+
+        var usuarioInput = (document.getElementById('login-user')?.value || '').trim();
+        var passwordInput = String(document.getElementById('login-pass')?.value ?? '');
+
+        if (!usuarioInput || !passwordInput) {
+            mostrarAlertaSistema("Por favor llena todos los campos.");
+            window._loginEnProceso = false;
+            return;
+        }
+
+        const btnIngresar = document.querySelector('button[type="submit"]') || document.getElementById('btn-ingresar');
+        const textoOriginal = btnIngresar ? btnIngresar.innerHTML : "Ingresar al Sistema";
+
+        try {
+            if (btnIngresar) {
+                btnIngresar.disabled = true;
+                btnIngresar.style.opacity = "0.8";
+                btnIngresar.style.cursor = "not-allowed";
+                btnIngresar.innerHTML = `
+                    <span style="display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
+                        <svg width="20" height="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: rotarSpinner 0.8s linear infinite;">
+                            <style>
+                                @keyframes rotarSpinner {
+                                    0% { transform: rotate(0deg); }
+                                    100% { transform: rotate(360deg); }
+                                }
+                            </style>
+                            <path d="M12,4V2A10,10 0 0,0 2,12H4A8,8 0 0,1 12,4Z" fill="currentColor"/>
+                        </svg>
+                        Procesando acceso...
+                    </span>
+                `;
+            }
+
+            var res = await API.login(usuarioInput, passwordInput);
+
+            if (res && res.success) {
+                limpiarPermisosEnSesion();
+                limpiarCacheSistemaAnterior();
+
+                const usuarioObj = (res.usuario && typeof res.usuario === 'object') ? res.usuario : res;
+                const nombreReal = usuarioObj.userName || usuarioObj.nombre || usuarioObj.SRIEmpNom || res.userName || res.nombre || res.usuario || usuarioInput;
+                const noEmp = String(usuarioObj.noEmp || usuarioObj.numEmpleado || usuarioObj.SRIEmpNum || res.noEmp || res.numEmpleado || res.id || usuarioInput).trim();
+                const usuarioId = String(usuarioObj.usuario || res.usuario || noEmp || usuarioInput).trim();
+                const regId = (usuarioObj.SRIRegId !== undefined && usuarioObj.SRIRegId !== null) ? String(usuarioObj.SRIRegId).trim() : '';
+                const cenId = (usuarioObj.SRICenId !== undefined && usuarioObj.SRICenId !== null) ? String(usuarioObj.SRICenId).trim() : '';
+
+                localStorage.setItem('usuario_sesion', usuarioId);
+                localStorage.setItem('session_userName', nombreReal);
+                localStorage.setItem('session_noEmp', noEmp);
+                localStorage.setItem('session_area', usuarioObj.area || res.area || "CIRNODIR");
+                if (regId) localStorage.setItem('session_regId', regId);
+                if (cenId) localStorage.setItem('centro_activo_actual', cenId);
+                localStorage.setItem('isLoggedIn', 'true');
+                localStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
+                localStorage.setItem('ultima_seccion', 'home');
+
+                try {
+                    sessionStorage.setItem('session_noEmp', noEmp);
+                    if (regId) sessionStorage.setItem('session_regId', regId);
+                    sessionStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
+                } catch (e) { }
+
+                const permisosDirectos = extraerMapaPermisos(res);
+                if (permisosDirectos && Object.keys(permisosDirectos).length > 0) {
+                    guardarPermisosEnSesion(permisosDirectos);
+                } else {
+                    const mapaPermisos = await obtenerPermisosPostLogin(res, usuarioId, noEmp);
+                    guardarPermisosEnSesion(mapaPermisos);
+                }
+
+                window.location.href = "./index.html";
+            } else {
+                var msg = res && res.message ? res.message : "Número de empleado o contraseña incorrectos.";
+                mostrarAlertaSistema(msg);
+                AuthModule.restaurarBoton(btnIngresar, textoOriginal);
+                window._loginEnProceso = false;
+            }
+        } catch (err) {
+            console.error("Error atrapado en el login:", err);
+            mostrarAlertaSistema("Error al conectar con el servidor.");
+            AuthModule.restaurarBoton(btnIngresar, textoOriginal);
+            window._loginEnProceso = false;
+        }
+    },
+
+    restaurarBoton: function (boton, textoOriginal) {
+        if (!boton) return;
+        boton.disabled = false;
+        boton.style.opacity = "1";
+        boton.style.cursor = "pointer";
+        boton.innerHTML = textoOriginal;
+    }
+};
+
+function cerrarAvisoSistema() {
+    const modal = document.getElementById('modal-aviso-sistema');
+    if (modal) modal.style.display = 'none';
+}
+
+window.AuthModule = AuthModule;
+
+document.addEventListener("DOMContentLoaded", () => {
+    var passInput = document.getElementById('login-pass');
+    if (passInput) {
+        passInput.classList.remove('uppercase');
+        passInput.setAttribute('autocapitalize', 'none');
+        passInput.setAttribute('autocorrect', 'off');
+        passInput.setAttribute('spellcheck', 'false');
+        passInput.style.textTransform = 'none';
+    }
+
+    var btnToggle = document.getElementById('btn-toggle-pass');
+    if (btnToggle) {
+        btnToggle.addEventListener('click', AuthModule.togglePasswordVisibility);
+    }
+});
+
+function logout() {
+    localStorage.removeItem('usuario_sesion');
+    localStorage.removeItem('session_userName');
+    localStorage.removeItem('session_noEmp');
+    localStorage.removeItem('session_regId');
+    localStorage.removeItem('session_area');
+    localStorage.removeItem('isLoggedIn');
+    localStorage.removeItem('usuarioActivo');
+    sessionStorage.removeItem('session_noEmp');
+    sessionStorage.removeItem('session_regId');
+    sessionStorage.removeItem('usuarioActivo');
+    limpiarPermisosEnSesion();
+    limpiarCacheSistemaAnterior();
+    window.location.href = 'login.html';
+}
+
+async function procesarAccesoExitoso(respuestaServidor) {
+    limpiarPermisosEnSesion();
+    limpiarCacheSistemaAnterior();
+
+    const usuarioObj = (respuestaServidor && respuestaServidor.usuario && typeof respuestaServidor.usuario === 'object')
+        ? respuestaServidor.usuario
+        : (respuestaServidor || {});
+    const noEmp = String(usuarioObj.noEmp || usuarioObj.numEmpleado || usuarioObj.SRIEmpNum || '').trim();
+    const usuarioId = String(usuarioObj.usuario || noEmp || '').trim();
+    const regId = (usuarioObj.SRIRegId !== undefined && usuarioObj.SRIRegId !== null) ? String(usuarioObj.SRIRegId).trim() : '';
+
+    localStorage.setItem('usuario_sesion', usuarioId);
+    localStorage.setItem('session_noEmp', noEmp);
+    if (regId) localStorage.setItem('session_regId', regId);
+    localStorage.setItem('isLoggedIn', 'true');
+    localStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
+
+    try {
+        sessionStorage.setItem('session_noEmp', noEmp);
+        if (regId) sessionStorage.setItem('session_regId', regId);
+        sessionStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
+    } catch (e) { }
+
+    const [mapaPermisos] = await Promise.all([
+        obtenerPermisosPostLogin(respuestaServidor, usuarioId, noEmp),
+        precargarDatosSistemaEnLogin(noEmp, regId)
+    ]);
+
+    guardarPermisosEnSesion(mapaPermisos);
+    window.location.href = "main.html";
+}
