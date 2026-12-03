@@ -1,10 +1,10 @@
-// ============================================================================
+w// ============================================================================
 // ambiente.js - Configuración centralizada de entorno (PREV / PROD)
 // ============================================================================
 (function () {
     // 🟢 ÚNICO INTERRUPTOR A CAMBIAR AL PASAR DE PREVIO A PRODUCTIVO:
     // Valores válidos: "PREV" | "PROD"
-    const AMBIENTE_ACTIVO = "PREV";
+    const AMBIENTE_ACTIVO = "PROD";
 
     const CONFIG_AMBIENTES = {
         PREV: {
