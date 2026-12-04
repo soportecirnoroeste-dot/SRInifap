@@ -601,15 +601,10 @@ const SistemaGlobal = {
         }
     },
 
-    filtrarPorCampo(claveCentroSeleccionado) {
+    filtrarPorCampo() {
         const departamentosBase = this.datos?.departamentos || this.datos?.modulos || window.allModulosData || [];
         if (!departamentosBase.length) return;
-
-        if (!claveCentroSeleccionado) {
-            this.pintarTarjetasDepartamentos(departamentosBase);
-        } else {
-            this.pintarTarjetasDepartamentos(departamentosBase);
-        }
+        this.pintarTarjetasDepartamentos(departamentosBase);
     },
 
     seleccionarDepartamento(NomCorDep, elementoBtn) {
@@ -933,3 +928,246 @@ async function guardarNuevaPassword(event) {
         }
     }
 }
+
+// ==========================================
+// CIFRADO DINÁMICO POR SESIÓN PARA RUTAS (HASH)
+// ==========================================
+window.SriRutaSegura = window.SriRutaSegura || (function () {
+    const PREFIJO = 'sri_';
+    const SAL_BASE = 'CIRNO_2026_SRI_SEGURIDAD';
+    const CLAVE_NONCE = 'sri_route_nonce';
+
+    function obtenerSemillaSesion() {
+        try {
+            let nonce = sessionStorage.getItem(CLAVE_NONCE);
+            if (!nonce) {
+                const rand = Math.random().toString(36).slice(2, 10);
+                nonce = `${Date.now().toString(36)}_${rand}`;
+                sessionStorage.setItem(CLAVE_NONCE, nonce);
+            }
+            return `${SAL_BASE}:${nonce}`;
+        } catch (e) {
+            return SAL_BASE;
+        }
+    }
+
+    function obtenerLlaveBytes(semilla) {
+        const raw = new TextEncoder().encode(semilla);
+        const key = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+            key[i] = raw[i % raw.length] ^ ((i * 31 + 17) & 0xff);
+        }
+        return key;
+    }
+
+    return {
+        cifrar(claveDep, subId = '') {
+            const dep = String(claveDep || '').trim();
+            const sub = subId ? String(subId).trim() : '';
+            const payload = sub ? `${dep}:${sub}` : `${dep}`;
+
+            const s1 = Math.floor(Math.random() * 255) + 1;
+            const s2 = Math.floor(Math.random() * 255) + 1;
+
+            const datos = new TextEncoder().encode(payload);
+            const key = obtenerLlaveBytes(obtenerSemillaSesion());
+
+            const out = new Uint8Array(datos.length + 2);
+            out[0] = s1;
+            out[1] = s2;
+
+            for (let i = 0; i < datos.length; i++) {
+                const mascara = key[i % key.length] ^ ((s1 + i * 13) & 0xff) ^ ((s2 * 7) & 0xff);
+                out[i + 2] = datos[i] ^ mascara;
+            }
+
+            let bin = '';
+            out.forEach(b => { bin += String.fromCharCode(b); });
+            const b64Url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            return `${PREFIJO}${b64Url}`;
+        },
+
+        descifrar(tokenHash) {
+            try {
+                const limpio = String(tokenHash || '').replace(/^#\/?/, '').trim();
+                if (!limpio.startsWith(PREFIJO)) return null;
+
+                let b64 = limpio.slice(PREFIJO.length).replace(/-/g, '+').replace(/_/g, '/');
+                while (b64.length % 4) b64 += '=';
+
+                const bin = atob(b64);
+                const raw = Uint8Array.from(bin, c => c.charCodeAt(0));
+                if (raw.length < 3) return null;
+
+                const s1 = raw[0];
+                const s2 = raw[1];
+                const key = obtenerLlaveBytes(obtenerSemillaSesion());
+
+                const orig = new Uint8Array(raw.length - 2);
+                for (let i = 0; i < orig.length; i++) {
+                    const mascara = key[i % key.length] ^ ((s1 + i * 13) & 0xff) ^ ((s2 * 7) & 0xff);
+                    orig[i] = raw[i + 2] ^ mascara;
+                }
+
+                const texto = new TextDecoder().decode(orig);
+                const [claveDep, subId] = texto.split(':');
+                if (!claveDep) return null;
+
+                return {
+                    claveDep: String(claveDep).trim(),
+                    seccion: subId ? String(subId).trim() : ''
+                };
+            } catch (e) {
+                return null;
+            }
+        }
+    };
+})();
+
+// ==========================================
+// NAVEGACIÓN DIRECTA AL MENÚ PRINCIPAL DESDE EL LOGO
+// ==========================================
+document.addEventListener('DOMContentLoaded', () => {
+    const logoHeader = document.querySelector('header .inifap-logo-wrapperIndex');
+    if (!logoHeader) return;
+
+    if (logoHeader.dataset.sriNavBound === 'true') return;
+    logoHeader.dataset.sriNavBound = 'true';
+
+    if (!window.location.pathname.toLowerCase().includes('index.html')) {
+        logoHeader.style.cursor = 'pointer';
+        logoHeader.setAttribute('role', 'button');
+        logoHeader.setAttribute('tabindex', '0');
+        logoHeader.setAttribute('title', 'Ir al Panel de Menú Principal');
+
+        const irAlMenuPrincipal = (evento) => {
+            if (evento) evento.preventDefault();
+            try {
+                sessionStorage.removeItem('submoduloActivoId');
+                sessionStorage.removeItem('seccion_activa_actual');
+                localStorage.removeItem('submoduloActivoId');
+                Object.keys(sessionStorage).forEach((clave) => {
+                    if (clave.startsWith('submodulo_activo_')) {
+                        sessionStorage.removeItem(clave);
+                    }
+                });
+            } catch (_) {}
+
+            window.location.href = './index.html';
+        };
+
+        logoHeader.addEventListener('click', irAlMenuPrincipal);
+        logoHeader.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                irAlMenuPrincipal(e);
+            }
+        });
+    }
+});
+
+// ==========================================
+// MANITA (CURSOR POINTER) EN TÍTULOS Y ELEMENTOS CLICABLES
+// ==========================================
+(function activarManitaEnClicables_() {
+    const ESTILO_ID = 'sri-cursor-pointer-style';
+
+    function inyectarEstilosCursor_() {
+        if (document.getElementById(ESTILO_ID)) return;
+        const style = document.createElement('style');
+        style.id = ESTILO_ID;
+        style.textContent = `
+            a[href],
+            button:not(:disabled),
+            [role="button"],
+            [onclick],
+            .area-btn,
+            .area-btn h1,
+            .area-btn h2,
+            .area-btn h3,
+            .area-btn h4,
+            .area-btn h5,
+            .area-btn h6,
+            [onclick] h1,
+            [onclick] h2,
+            [onclick] h3,
+            [onclick] h4,
+            [onclick] h5,
+            [onclick] h6,
+            [role="button"] h1,
+            [role="button"] h2,
+            [role="button"] h3,
+            [role="button"] h4,
+            [role="button"] h5,
+            [role="button"] h6,
+            a[href] h1,
+            a[href] h2,
+            a[href] h3,
+            a[href] h4,
+            a[href] h5,
+            a[href] h6,
+            button h1,
+            button h2,
+            button h3,
+            button h4,
+            button h5,
+            button h6,
+            .sri-titulo-clic {
+                cursor: pointer !important;
+            }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function marcarTitulosClicables_(raiz = document) {
+        if (!raiz || typeof raiz.querySelectorAll !== 'function') return;
+
+        const candidatos = raiz.querySelectorAll(
+            'h1, h2, h3, h4, h5, h6, [onclick], [role="button"], a[href]'
+        );
+
+        candidatos.forEach((el) => {
+            const esEncabezado = /^H[1-6]$/.test(el.tagName);
+            const tieneAccionDirecta =
+                el.hasAttribute('onclick') ||
+                el.getAttribute('role') === 'button' ||
+                (el.tagName === 'A' && el.hasAttribute('href'));
+
+            const estaDentroDeClicable = Boolean(
+                el.closest('[onclick], [role="button"], a[href], button, .area-btn')
+            );
+
+            if ((esEncabezado && (tieneAccionDirecta || estaDentroDeClicable)) || tieneAccionDirecta) {
+                el.classList.add('sri-titulo-clic');
+                el.style.cursor = 'pointer';
+            }
+        });
+    }
+
+    function iniciar_() {
+        inyectarEstilosCursor_();
+        marcarTitulosClicables_(document);
+
+        if (typeof MutationObserver !== 'undefined') {
+            const observer = new MutationObserver((mutations) => {
+                for (const mut of mutations) {
+                    mut.addedNodes.forEach((nodo) => {
+                        if (nodo && nodo.nodeType === 1) {
+                            marcarTitulosClicables_(nodo);
+                        }
+                    });
+                }
+            });
+
+            observer.observe(document.body || document.documentElement, {
+                childList: true,
+                subtree: true
+            });
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', iniciar_);
+    } else {
+        iniciar_();
+    }
+})();

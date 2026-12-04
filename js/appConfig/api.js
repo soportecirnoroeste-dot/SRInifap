@@ -9,8 +9,15 @@ const APPS_SCRIPT_URL =
     "https://script.google.com/macros/s/AKfycbxCHnQUUDwzdyxkzY9ZzpzGtdWlfTkfBBS0ht6UdHD-ptwiRM1cP6Ilr_ZpHbDg_RhNTw/exec";
 
 /**
-* Obtiene el número de empleado de la sesión activa (session_noEmp / usuarioActivo)
-*/
+ * Obtiene la URL activa de Google Apps Script según el ambiente
+ */
+function obtenerUrlAppsScriptActual_() {
+    return (window.SRIAmbiente && window.SRIAmbiente.appsScriptUrl) || APPS_SCRIPT_URL;
+}
+
+/**
+ * Obtiene el número de empleado de la sesión activa (session_noEmp / usuarioActivo)
+ */
 function obtenerEmpSesionActual() {
     const storages = [sessionStorage, localStorage];
 
@@ -41,6 +48,7 @@ function obtenerEmpSesionActual() {
  */
 async function callAppsScript(action, payload = {}) {
     try {
+        const urlDestino = obtenerUrlAppsScriptActual_();
         const empSesion = obtenerEmpSesionActual();
         const datosPayload = (payload && typeof payload === "object") ? payload : {};
 
@@ -54,7 +62,7 @@ async function callAppsScript(action, payload = {}) {
             ...datosPayload
         };
 
-        const response = await fetch(APPS_SCRIPT_URL, {
+        const response = await fetch(urlDestino, {
             method: "POST",
             mode: "cors",
             headers: {
