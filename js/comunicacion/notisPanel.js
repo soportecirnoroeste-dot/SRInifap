@@ -1,0 +1,444 @@
+// ========================================================
+// PANEL CENTRALIZADO DE NOTIFICACIONES DE ESCRITORIO Y AUDIO
+// ========================================================
+(function () {
+    const NOTI_AUDIO_SRC = './SRI_Notis.mp3';
+    const ICONO_LIMPIO = './IA_SRI.png';
+    const COOLDOWN_AUDIO_MS = 900;
+    const STORAGE_KEY = 'sri_notis_config_v1';
+
+    let audioCtx_ = null;
+    let audioElemento_ = null;
+    let permisoSolicitado_ = false;
+    let usuarioInteractuo_ = false;
+    let ultimoSonidoTs_ = 0;
+    let avisosCampanita_ = [];
+
+    let config_ = {
+        pantallaActiva: true,
+        sonidoActivo: true,
+        volumen: 80
+    };
+
+    function cargarConfig_() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (typeof parsed.pantallaActiva === 'boolean') config_.pantallaActiva = parsed.pantallaActiva;
+            if (typeof parsed.sonidoActivo === 'boolean') config_.sonidoActivo = parsed.sonidoActivo;
+            if (typeof parsed.volumen === 'number' && !Number.isNaN(parsed.volumen)) {
+                config_.volumen = Math.max(0, Math.min(100, Math.round(parsed.volumen)));
+            }
+        } catch (e) { }
+    }
+
+    function guardarConfig_() {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(config_));
+        } catch (e) { }
+    }
+
+    function obtenerVolumenNormalizado_() {
+        if (!config_.sonidoActivo) return 0;
+        return Math.max(0, Math.min(1, config_.volumen / 100));
+    }
+
+    function marcarInteraccion_() {
+        usuarioInteractuo_ = true;
+    }
+
+    function puedeUsarAudioCtx_() {
+        return Boolean(usuarioInteractuo_ || navigator.userActivation?.hasBeenActive);
+    }
+
+    function obtenerAudioContext_() {
+        if (!puedeUsarAudioCtx_()) return null;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!audioCtx_ || audioCtx_.state === 'closed') {
+            audioCtx_ = new AudioCtx();
+        }
+        return audioCtx_;
+    }
+
+    function solicitarPermisoEscritorio_() {
+        try {
+            if (!('Notification' in window)) return;
+            if (Notification.permission === 'default' && !permisoSolicitado_) {
+                permisoSolicitado_ = true;
+                Notification.requestPermission().catch(() => {});
+            }
+        } catch (e) { }
+    }
+
+    function preparar_() {
+        solicitarPermisoEscritorio_();
+        try {
+            const ctx = obtenerAudioContext_();
+            if (ctx && ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+        } catch (e) { }
+
+        try {
+            if (!audioElemento_ && NOTI_AUDIO_SRC) {
+                audioElemento_ = new Audio(NOTI_AUDIO_SRC);
+                audioElemento_.preload = 'auto';
+                audioElemento_.volume = obtenerVolumenNormalizado_();
+            }
+        } catch (e) { }
+    }
+
+    async function reproducirNoti_() {
+        if (!config_.sonidoActivo || config_.volumen <= 0) return;
+
+        const ahora = Date.now();
+        if (ahora - ultimoSonidoTs_ < COOLDOWN_AUDIO_MS) return;
+        ultimoSonidoTs_ = ahora;
+
+        try {
+            preparar_();
+            if (!audioElemento_) {
+                audioElemento_ = new Audio(NOTI_AUDIO_SRC);
+                audioElemento_.preload = 'auto';
+            }
+
+            audioElemento_.pause();
+            audioElemento_.volume = obtenerVolumenNormalizado_();
+            audioElemento_.currentTime = 0;
+            await audioElemento_.play();
+        } catch (e) { }
+    }
+
+    async function reproducirDesconexion_() {
+        if (!config_.sonidoActivo || config_.volumen <= 0) return;
+        if (!puedeUsarAudioCtx_()) return;
+
+        const ahora = Date.now();
+        if (ahora - ultimoSonidoTs_ < COOLDOWN_AUDIO_MS) return;
+        ultimoSonidoTs_ = ahora;
+
+        try {
+            if (audioElemento_) {
+                audioElemento_.pause();
+                audioElemento_.currentTime = 0;
+            }
+
+            const ctx = obtenerAudioContext_();
+            if (!ctx) return;
+
+            if (ctx.state === 'suspended') {
+                await ctx.resume().catch(() => {});
+            }
+
+            const vol = obtenerVolumenNormalizado_();
+            const picoGain = Math.max(0.001, 0.14 * vol);
+            const base = ctx.currentTime + 0.02;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(520, base);
+            osc.frequency.exponentialRampToValueAtTime(340, base + 0.22);
+
+            gain.gain.setValueAtTime(0.0001, base);
+            gain.gain.exponentialRampToValueAtTime(picoGain, base + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, base + 0.24);
+
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            osc.start(base);
+            osc.stop(base + 0.25);
+        } catch (e) { }
+    }
+
+    function notificarEscritorio_(titulo, cuerpo, { tag = 'sri-noti', onClick = null } = {}) {
+        if (!config_.pantallaActiva) return;
+
+        try {
+            if (!('Notification' in window)) return;
+            if (Notification.permission !== 'granted') return;
+
+            const notif = new Notification(String(titulo || 'Sistema regional interno').trim(), {
+                body: String(cuerpo || '').trim(),
+                icon: ICONO_LIMPIO,
+                tag,
+                renotify: true,
+                silent: !config_.sonidoActivo || config_.volumen <= 0
+            });
+
+            if (typeof onClick === 'function') {
+                notif.onclick = () => {
+                    try {
+                        window.focus();
+                    } catch (e) { }
+                    onClick();
+                    notif.close();
+                };
+            }
+        } catch (e) { }
+    }
+
+    function escapHtml_(val) {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatearHoraCorta_(rawFecha) {
+        if (!rawFecha) return '';
+        const d = new Date(String(rawFecha).replace(' ', 'T'));
+        if (isNaN(d.getTime())) return String(rawFecha).slice(11, 16);
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function posicionarDropdownCampanita_(panel, btn) {
+        if (!panel || !btn) return;
+        const ancla = document.getElementById('btn-menu-salir') || btn;
+        const rectAncla = ancla.getBoundingClientRect();
+        const rectBtn = btn.getBoundingClientRect();
+        const anchoPanel = Math.min(340, window.innerWidth - 16);
+        const rightEdge = Math.max(rectAncla.right, rectBtn.right);
+        const leftPos = Math.max(8, Math.min(window.innerWidth - anchoPanel - 8, rightEdge - anchoPanel));
+        const topPos = Math.max(rectAncla.bottom, rectBtn.bottom) + 8;
+
+        panel.style.width = `${anchoPanel}px`;
+        panel.style.left = `${leftPos}px`;
+        panel.style.top = `${topPos}px`;
+    }
+
+    function obtenerListaNotisActiva_() {
+        if (Array.isArray(avisosCampanita_) && avisosCampanita_.length > 0) {
+            return avisosCampanita_;
+        }
+        try {
+            const keys = Object.keys(localStorage).filter(k => k.startsWith('sri_avisos_norman_v1_'));
+            for (const k of keys) {
+                const raw = localStorage.getItem(k);
+                const arr = raw ? JSON.parse(raw) : [];
+                if (Array.isArray(arr) && arr.length > 0) {
+                    return arr.map(a => ({
+                        ...a,
+                        hora: a.hora || formatearHoraCorta_(a.fecha)
+                    }));
+                }
+            }
+        } catch (e) { }
+        return [];
+    }
+
+    function renderizarDropdownCampanita_() {
+        const btn = document.getElementById('btn-abrir-notis');
+        if (!btn) return;
+
+        let panel = document.getElementById('sri-dropdown-campanita');
+        if (!panel) {
+            panel = document.createElement('div');
+            panel.id = 'sri-dropdown-campanita';
+            panel.className = 'hidden fixed z-[155] w-80 sm:w-[340px] bg-white rounded-2xl shadow-lg border border-stone-200 overflow-hidden';
+            document.body.appendChild(panel);
+
+            document.addEventListener('click', (e) => {
+                if (panel.classList.contains('hidden')) return;
+                if (!panel.contains(e.target) && !e.target.closest('#btn-abrir-notis')) {
+                    cerrarPanel_();
+                }
+            });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && !panel.classList.contains('hidden')) {
+                    cerrarPanel_();
+                }
+            });
+
+            window.addEventListener('resize', () => {
+                if (!panel.classList.contains('hidden')) {
+                    posicionarDropdownCampanita_(panel, document.getElementById('btn-abrir-notis'));
+                }
+            });
+        }
+
+        const lista = obtenerListaNotisActiva_();
+        const noLeidas = lista.filter(a => !a.leido).length;
+
+        const itemsHtml = lista.length > 0
+            ? lista.map((a, idx) => {
+                const horaTxt = a.hora || formatearHoraCorta_(a.fecha);
+                const puntoEstado = a.leido
+                    ? '<span class="w-2 h-2 rounded-full bg-stone-300 shrink-0"></span>'
+                    : '<span class="w-2 h-2 rounded-full bg-[#249444] shrink-0"></span>';
+
+                return `
+                    <button type="button" data-campanita-idx="${idx}" data-campanita-accion="${escapHtml_(a.accion || 'pendientes')}"
+                        class="w-full text-left px-4 py-2.5 border-b border-stone-100 last:border-b-0 hover:bg-emerald-50/60 transition-colors cursor-pointer ${a.leido ? 'bg-white opacity-80' : 'bg-emerald-50/35'}">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                ${puntoEstado}
+                                <span class="text-[11px] font-bold text-stone-800 truncate">${escapHtml_(a.titulo || 'Norman')}</span>
+                            </div>
+                            <span class="text-[10px] text-stone-400 shrink-0">${escapHtml_(horaTxt)}</span>
+                        </div>
+                        <p class="text-xs text-stone-700 mt-1 pl-4 leading-snug normal-case" style="text-transform:none;">${escapHtml_(a.texto)}</p>
+                    </button>
+                `;
+            }).join('')
+            : `<div class="py-6 px-4 text-center text-xs text-stone-400">Sin notificaciones por ahora.</div>`;
+
+        panel.innerHTML = `
+            <div class="px-4 py-2.5 bg-stone-50/80 border-b border-stone-200/80 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <span class="text-[11px] font-bold text-stone-700">Notificaciones</span>
+                    <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black ${noLeidas > 0 ? 'bg-[#249444] text-white' : 'bg-stone-200 text-stone-600'}">${noLeidas}</span>
+                </div>
+                <div class="flex items-center gap-3">
+                    <button type="button" id="btn-campanita-marcar-leidos" class="text-[11px] font-semibold text-[#249444] hover:underline cursor-pointer">Marcar leídos</button>
+                    <button type="button" id="btn-campanita-abrir-config" class="text-[11px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer">Ajustes</button>
+                </div>
+            </div>
+            <div class="max-h-72 overflow-y-auto">${itemsHtml}</div>
+        `;
+
+        posicionarDropdownCampanita_(panel, btn);
+        panel.classList.remove('hidden');
+
+        panel.querySelectorAll('[data-campanita-accion]').forEach((el) => {
+            el.addEventListener('click', async () => {
+                const idx = Number(el.getAttribute('data-campanita-idx'));
+                if (!Number.isNaN(idx) && avisosCampanita_[idx]) {
+                    avisosCampanita_[idx].leido = true;
+                }
+                const acc = el.getAttribute('data-campanita-accion') || 'pendientes';
+                cerrarPanel_();
+                if (acc === 'pendientes') {
+                    window.SriComunicacionPanel?.abrirPendientes?.();
+                }
+                await window.SriComunicacionPanel?.abrirAsistente?.();
+            });
+        });
+
+        document.getElementById('btn-campanita-marcar-leidos')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            avisosCampanita_ = avisosCampanita_.map((x) => ({ ...x, leido: true }));
+            window.SriComunicacionPanel?.marcarLeidosNorman?.();
+            renderizarDropdownCampanita_();
+        });
+
+        document.getElementById('btn-campanita-abrir-config')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cerrarPanel_();
+            if (window.SriNotisPanel && typeof window.SriNotisPanel.abrirModal === 'function') {
+                window.SriNotisPanel.abrirModal();
+            }
+        });
+    }
+
+    function cerrarPanel_() {
+        const panel = document.getElementById('sri-dropdown-campanita');
+        if (panel) panel.classList.add('hidden');
+    }
+
+    function alternarPanel_(avisos = []) {
+        const panel = document.getElementById('sri-dropdown-campanita');
+        const dropdownSalir = document.getElementById('dropdown-salir');
+        if (dropdownSalir) dropdownSalir.classList.add('hidden');
+
+        if (panel && !panel.classList.contains('hidden')) {
+            cerrarPanel_();
+            return;
+        }
+        if (Array.isArray(avisos) && avisos.length > 0) {
+            avisosCampanita_ = avisos;
+        }
+        renderizarDropdownCampanita_();
+    }
+
+    function setPantallaActiva_(activa) {
+        config_.pantallaActiva = Boolean(activa);
+        if (config_.pantallaActiva) {
+            solicitarPermisoEscritorio_();
+        }
+        guardarConfig_();
+        sincronizarUI_();
+    }
+
+    function setSonidoActivo_(activo) {
+        config_.sonidoActivo = Boolean(activo);
+        if (audioElemento_) {
+            audioElemento_.volume = obtenerVolumenNormalizado_();
+        }
+        guardarConfig_();
+        sincronizarUI_();
+    }
+
+    function setVolumen_(valor) {
+        const num = Number(valor);
+        if (Number.isNaN(num)) return;
+        config_.volumen = Math.max(0, Math.min(100, Math.round(num)));
+        if (config_.volumen > 0 && !config_.sonidoActivo) {
+            config_.sonidoActivo = true;
+        }
+        if (audioElemento_) {
+            audioElemento_.volume = obtenerVolumenNormalizado_();
+        }
+        guardarConfig_();
+        sincronizarUI_();
+    }
+
+    function sincronizarUI_() {
+        const chkPantalla = document.getElementById('chk-noti-pantalla');
+        const chkSonido = document.getElementById('chk-noti-sonido');
+        const rngVolumen = document.getElementById('rng-noti-volumen');
+        const lblVolumen = document.getElementById('lbl-noti-volumen');
+
+        if (chkPantalla) chkPantalla.checked = config_.pantallaActiva;
+        if (chkSonido) chkSonido.checked = config_.sonidoActivo;
+        if (rngVolumen) {
+            rngVolumen.value = String(config_.volumen);
+            rngVolumen.disabled = !config_.sonidoActivo;
+        }
+        if (lblVolumen) {
+            lblVolumen.textContent = config_.sonidoActivo ? `${config_.volumen}%` : 'SILENCIO';
+        }
+    }
+
+    cargarConfig_();
+
+    document.addEventListener('DOMContentLoaded', sincronizarUI_);
+
+    document.addEventListener('pointerdown', () => {
+        marcarInteraccion_();
+        preparar_();
+    }, { passive: true });
+
+    document.addEventListener('keydown', () => {
+        marcarInteraccion_();
+        preparar_();
+    }, { passive: true });
+
+    window.SriNotisPanel = {
+        preparar: preparar_,
+        solicitarPermiso: solicitarPermisoEscritorio_,
+        reproducirNoti: reproducirNoti_,
+        reproducirDesconexion: reproducirDesconexion_,
+        notificarEscritorio: notificarEscritorio_,
+        setPantallaActiva: setPantallaActiva_,
+        setSonidoActivo: setSonidoActivo_,
+        setVolumen: setVolumen_,
+        sincronizarUI: sincronizarUI_,
+        setAvisos: (lista = []) => {
+            avisosCampanita_ = Array.isArray(lista) ? lista : [];
+            const panel = document.getElementById('sri-dropdown-campanita');
+            if (panel && !panel.classList.contains('hidden')) {
+                renderizarDropdownCampanita_();
+            }
+        },
+        alternarPanel: alternarPanel_,
+        cerrarPanel: cerrarPanel_,
+        getConfig: () => ({ ...config_ })
+    };
+})();
