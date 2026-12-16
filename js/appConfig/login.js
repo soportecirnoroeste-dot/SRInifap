@@ -2,6 +2,298 @@
 // MÓDULO DE AUTENTICACIÓN - SISTEMA INIFAP
 // ========================================================
 const CLAVE_PERMISOS_SESION = 'sri_permisos_usuario';
+const FLAG_PRESENCIA_DIRTY = 'sri_presencia_dirty_v1';
+let _geoCacheLogin = '';
+
+// Sedes de referencia (Plan B de ubicación cuando la IP pasa por túnel)
+const SEDES_REFERENCIA_LOGIN_ = [
+    { nombre: 'CIRNO Obregón (Campo Valle del Yaqui)', lat: 27.3728, lon: -109.9315, radioKm: 15 }
+];
+
+function marcarPresenciaDirtyLogin_() {
+    try {
+        localStorage.setItem(FLAG_PRESENCIA_DIRTY, String(Date.now()));
+    } catch (e) { }
+}
+
+function obtenerEtiquetaDispositivoLogin_() {
+    try {
+        const ua = String(navigator.userAgent || '');
+        let so = 'Equipo';
+        if (/Windows NT/i.test(ua)) so = 'Windows';
+        else if (/Android/i.test(ua)) so = 'Android';
+        else if (/iPhone|iPad|iPod/i.test(ua)) so = 'iOS';
+        else if (/Mac OS X/i.test(ua)) so = 'macOS';
+        else if (/Linux/i.test(ua)) so = 'Linux';
+
+        let nav = 'Navegador';
+        if (/Edg\//i.test(ua)) nav = 'Edge';
+        else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) nav = 'Opera';
+        else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) nav = 'Chrome';
+        else if (/Firefox\//i.test(ua)) nav = 'Firefox';
+        else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) nav = 'Safari';
+
+        return `${nav} en ${so}`.slice(0, 120);
+    } catch (_) {
+        return 'Navegador / Equipo';
+    }
+}
+
+async function obtenerGeolocalizacionLogin_(timeoutMs = 8000) {
+    return new Promise((resolve) => {
+        try {
+            if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+                return resolve(_geoCacheLogin || '');
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const lat = Number(pos?.coords?.latitude);
+                    const lon = Number(pos?.coords?.longitude);
+                    const acc = Math.round(Number(pos?.coords?.accuracy) || 0);
+                    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+                        return resolve(_geoCacheLogin || '');
+                    }
+                    const textoGeo = acc > 0
+                        ? `${lat.toFixed(6)},${lon.toFixed(6)} (±${acc}m)`
+                        : `${lat.toFixed(6)},${lon.toFixed(6)}`;
+                    _geoCacheLogin = textoGeo.slice(0, 120);
+                    resolve(_geoCacheLogin);
+                },
+                () => resolve(_geoCacheLogin || ''),
+                {
+                    enableHighAccuracy: false,
+                    timeout: timeoutMs,
+                    maximumAge: 60000
+                }
+            );
+        } catch (_) {
+            resolve(_geoCacheLogin || '');
+        }
+    });
+}
+
+async function obtenerIpPrivadaWebRTC_(timeoutMs = 700) {
+    return new Promise((resolve) => {
+        const RTCPeer = window.RTCPeerConnection || window.mozRTCPeerConnection || window.webkitRTCPeerConnection;
+        if (!RTCPeer) return resolve('');
+
+        let resuelto = false;
+        const finalizar = (val = '') => {
+            if (resuelto) return;
+            resuelto = true;
+            clearTimeout(timer);
+            try { pc.close(); } catch (_) {}
+            resolve(val);
+        };
+
+        let pc;
+        try {
+            pc = new RTCPeerConnection({ iceServers: [] });
+        } catch (_) {
+            return resolve('');
+        }
+
+        const timer = setTimeout(() => finalizar(''), timeoutMs);
+
+        try {
+            pc.createDataChannel('sri-ip-check');
+        } catch (_) {
+            return resolve('');
+        }
+
+        const esIpPrivada = (ip) => {
+            if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip)) return false;
+            const oct = ip.split('.').map(Number);
+            if (oct.some((n) => n < 0 || n > 255)) return false;
+            if (oct[0] === 10) return true;
+            if (oct[0] === 192 && oct[1] === 168) return true;
+            if (oct[0] === 172 && oct[1] >= 16 && oct[1] <= 31) return true;
+            return false;
+        };
+
+        pc.onicecandidate = (event) => {
+            if (!event || !event.candidate || !event.candidate.candidate) {
+                return;
+            }
+            const cand = event.candidate.candidate;
+            const matches = cand.match(/(?:\d{1,3}\.){3}\d{1,3}/g) || [];
+            for (const ip of matches) {
+                if (esIpPrivada(ip)) {
+                    return finalizar(ip);
+                }
+            }
+        };
+
+        pc.createOffer()
+            .then((offer) => pc.setLocalDescription(offer))
+            .catch(() => finalizar(''));
+    });
+}
+
+function extraerCoordenadasGeo_(rawGeo) {
+    const txt = String(rawGeo || '').trim();
+    if (!txt) return null;
+
+    const match = txt.match(/(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/);
+    if (!match) return null;
+
+    const lat = Number(match[1]);
+    const lon = Number(match[2]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+
+    const accMatch = txt.match(/±\s*(\d+)\s*m/i);
+    const precisionM = accMatch ? Number(accMatch[1]) : null;
+    return { lat, lon, precisionM };
+}
+
+function construirUrlMapaDesdeGeo_(rawGeo) {
+    const coords = extraerCoordenadasGeo_(rawGeo);
+    if (!coords) return '';
+    return `https://www.google.com/maps?q=${encodeURIComponent(`${coords.lat},${coords.lon}`)}`;
+}
+
+function distanciaKmHaversine_(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function describirReferenciaGeoPlanB_(rawGeo) {
+    const coords = extraerCoordenadasGeo_(rawGeo);
+    if (!coords) return '';
+
+    let mejor = null;
+    for (const sede of SEDES_REFERENCIA_LOGIN_) {
+        const distKm = distanciaKmHaversine_(coords.lat, coords.lon, sede.lat, sede.lon);
+        if (!mejor || distKm < mejor.distKm) {
+            mejor = { sede, distKm };
+        }
+    }
+
+    const margenTexto = (coords.precisionM && coords.precisionM > 1500)
+        ? ' · ubicación aproximada por red'
+        : '';
+
+    if (mejor && mejor.distKm <= mejor.sede.radioKm) {
+        return `Zona cercana a ${mejor.sede.nombre} (~${mejor.distKm.toFixed(1)} km)${margenTexto}`;
+    }
+
+    if (mejor) {
+        return `A ~${mejor.distKm.toFixed(0)} km de ${mejor.sede.nombre}${margenTexto}`;
+    }
+
+    return `Coordenadas registradas${margenTexto}`;
+}
+
+function mostrarConfirmacionSesionActivaModal_(infoSesion) {
+    const modal = document.getElementById('modal-sesion-activa');
+    const elIp = document.getElementById('sesion-activa-ip');
+    const elDisp = document.getElementById('sesion-activa-dispositivo');
+    const elGeo = document.getElementById('sesion-activa-geo');
+    const elInicio = document.getElementById('sesion-activa-inicio');
+    const elSid = document.getElementById('sesion-activa-sid');
+    const btnCancelar = document.getElementById('btn-cancelar-sesion-activa');
+    const btnCerrar = document.getElementById('btn-cerrar-modal-sesion');
+    const btnTumbar = document.getElementById('btn-tumbar-sesion-activa');
+
+    const ip = infoSesion?.ip || 'IP_NO_DISPONIBLE';
+    const geoTxt = infoSesion?.geo ? String(infoSesion.geo).trim() : 'No disponible';
+    const refPlanB = describirReferenciaGeoPlanB_(infoSesion?.geo);
+    const dispBase = infoSesion?.dispositivo || 'Equipo / Navegador';
+    const disp = elGeo
+        ? `${dispBase}${refPlanB ? ` · ${refPlanB}` : ''}`
+        : `${dispBase}${infoSesion?.geo ? ` · Geo ${infoSesion.geo}` : ''}`;
+    const inicio = infoSesion?.inicio || 'No registrada';
+    const sidCorto = infoSesion?.sesionCorta || '-';
+
+    if (!modal || !btnCancelar || !btnTumbar) {
+        return Promise.resolve(
+            window.confirm(
+                `Ya existe una sesión abierta para este empleado en ${disp} (desde ${inicio}).\n\n¿Deseas cerrar esa sesión e iniciar aquí?`
+            )
+        );
+    }
+
+    if (elIp) elIp.textContent = ip;
+    if (elDisp) elDisp.textContent = disp;
+    if (elGeo) {
+        const urlMapa = construirUrlMapaDesdeGeo_(infoSesion?.geo);
+        if (urlMapa) {
+            elGeo.innerHTML = '';
+            const linkMapa = document.createElement('a');
+            linkMapa.href = urlMapa;
+            linkMapa.target = '_blank';
+            linkMapa.rel = 'noopener noreferrer';
+            linkMapa.textContent = `${geoTxt} · Ver en mapa`;
+            linkMapa.style.color = '#1b5e20';
+            linkMapa.style.textDecoration = 'underline';
+            elGeo.appendChild(linkMapa);
+        } else {
+            elGeo.textContent = geoTxt;
+        }
+    }
+    if (elInicio) elInicio.textContent = inicio;
+    if (elSid) elSid.textContent = sidCorto ? `#${sidCorto}` : '-';
+
+    return new Promise((resolve) => {
+        let resuelto = false;
+
+        const finalizar = (decision) => {
+            if (resuelto) return;
+            resuelto = true;
+            modal.style.display = 'none';
+            btnCancelar.onclick = null;
+            btnTumbar.onclick = null;
+            if (btnCerrar) btnCerrar.onclick = null;
+            resolve(Boolean(decision));
+        };
+
+        btnCancelar.onclick = () => finalizar(false);
+        btnTumbar.onclick = () => finalizar(true);
+        if (btnCerrar) btnCerrar.onclick = () => finalizar(false);
+
+        modal.style.display = 'flex';
+    });
+}
+
+async function registrarPresenciaLoginChat_(noEmp, regId) {
+    const empLimpio = String(noEmp || '').trim();
+    const regLimpio = String(regId || '').trim();
+    if (!empLimpio) return;
+
+    try {
+        sessionStorage.removeItem(`sri_ingreso_registrado_${empLimpio}`);
+    } catch (e) { }
+
+    marcarPresenciaDirtyLogin_();
+
+    if (!window.API || typeof window.API.registrarInicioSesionChat !== 'function') return;
+
+    try {
+        await Promise.race([
+            window.API.registrarInicioSesionChat({
+                empNum: empLimpio,
+                empActual: empLimpio,
+                regId: regLimpio ? (parseInt(regLimpio, 10) || 0) : 0,
+                empAutor: empLimpio,
+                noEmpleadoSesion: empLimpio,
+                usuario: empLimpio
+            }),
+            new Promise(resolve => setTimeout(resolve, 1500))
+        ]);
+        marcarPresenciaDirtyLogin_();
+    } catch (e) {
+        // No bloquear el acceso si tarda o falla la presencia
+    }
+}
 
 function extraerMapaPermisos(fuente) {
     if (!fuente || typeof fuente !== 'object' || Array.isArray(fuente)) return null;
@@ -85,7 +377,7 @@ function limpiarCacheSistemaAnterior() {
 
         const llavesSession = Object.keys(sessionStorage);
         llavesSession.forEach((k) => {
-            if (k.startsWith('submodulo_activo_')) {
+            if (k.startsWith('submodulo_activo_') || k.startsWith('sri_resumen_chat_v1_')) {
                 sessionStorage.removeItem(k);
             }
         });
@@ -93,11 +385,12 @@ function limpiarCacheSistemaAnterior() {
 }
 
 async function precargarDatosSistemaEnLogin(noEmp = '', regId = '') {
-    if (typeof window.callAppsScript !== 'function') return;
+    if (!window.API || typeof window.API.obtenerCatalogoGral !== 'function') return;
     try {
         const empLimpio = String(noEmp || '').trim();
         const regLimpio = String(regId || '').trim();
-        const respuestaRed = await window.callAppsScript("obtenerDatosSistema", {
+        const respuestaRed = await window.API.obtenerCatalogoGral({
+            estatus: 'ACTIVO',
             ...(empLimpio ? {
                 empAutor: empLimpio,
                 noEmpleadoSesion: empLimpio,
@@ -132,43 +425,116 @@ async function obtenerPermisosPostLogin(respuestaLogin, identificadorUsuario, no
     }
 
     const numEmpLimpio = String(noEmp || identificadorUsuario || '').trim();
-    if (!numEmpLimpio || typeof window.callAppsScript !== 'function') {
+    if (!numEmpLimpio || !window.API) {
         return {};
     }
 
-    try {
-        const respMatriz = await window.callAppsScript('obtenerMatrizSisPermisos', {
-            numEmp: numEmpLimpio,
-            empAutor: numEmpLimpio,
-            noEmpleadoSesion: numEmpLimpio,
-            usuario: numEmpLimpio
-        });
-        const mapaMatriz = extraerMapaPermisos(respMatriz);
-        if (mapaMatriz && Object.keys(mapaMatriz).length > 0) {
-            return mapaMatriz;
+    if (typeof window.API.obtenerMatrizSisPermisos === 'function') {
+        try {
+            const respMatriz = await window.API.obtenerMatrizSisPermisos({
+                numEmp: numEmpLimpio,
+                empAutor: numEmpLimpio,
+                noEmpleadoSesion: numEmpLimpio,
+                usuario: numEmpLimpio
+            });
+            const mapaMatriz = extraerMapaPermisos(respMatriz);
+            if (mapaMatriz && Object.keys(mapaMatriz).length > 0) {
+                return mapaMatriz;
+            }
+        } catch (err) {
+            console.warn("No se pudieron cargar permisos con obtenerMatrizSisPermisos:", err);
         }
-    } catch (err) {
-        console.warn("No se pudieron cargar permisos con obtenerMatrizSisPermisos:", err);
     }
 
-    try {
-        const respColab = await window.callAppsScript('obtenerPermisosColaboradorSQL', {
-            usuario: numEmpLimpio,
-            numEmp: numEmpLimpio,
-            SRIEmpNum: numEmpLimpio,
-            empAutor: numEmpLimpio,
-            noEmpleadoSesion: numEmpLimpio
-        });
-        const mapaColab = extraerMapaPermisos(respColab);
-        if (mapaColab && Object.keys(mapaColab).length > 0) {
-            return mapaColab;
+    if (typeof window.API.obtenerPermisosColaborador === 'function') {
+        try {
+            const respColab = await window.API.obtenerPermisosColaborador({
+                usuario: numEmpLimpio,
+                numEmp: numEmpLimpio,
+                SRIEmpNum: numEmpLimpio,
+                empAutor: numEmpLimpio,
+                noEmpleadoSesion: numEmpLimpio
+            });
+            const mapaColab = extraerMapaPermisos(respColab);
+            if (mapaColab && Object.keys(mapaColab).length > 0) {
+                return mapaColab;
+            }
+        } catch (err2) {
+            console.warn("Respaldo obtenerPermisosColaborador omitido:", err2);
         }
-    } catch (err2) {
-        console.warn("Respaldo obtenerPermisosColaboradorSQL omitido:", err2);
     }
 
     return {};
 }
+
+async function registrarSalidaChat_(noEmp, regId) {
+    const empLimpio = String(noEmp || '').trim();
+    const regLimpio = String(regId || '').trim();
+    if (!empLimpio) return;
+
+    try {
+        sessionStorage.removeItem(`sri_ingreso_registrado_${empLimpio}`);
+    } catch (e) { }
+
+    marcarPresenciaDirtyLogin_();
+
+    if (!window.API || typeof window.API.cerrarSesionChat !== 'function') return;
+
+    try {
+        await Promise.race([
+            window.API.cerrarSesionChat({
+                empNum: empLimpio,
+                empActual: empLimpio,
+                regId: regLimpio ? (parseInt(regLimpio, 10) || 0) : 0,
+                empAutor: empLimpio,
+                noEmpleadoSesion: empLimpio,
+                usuario: empLimpio
+            }),
+            new Promise(resolve => setTimeout(resolve, 2500))
+        ]);
+        marcarPresenciaDirtyLogin_();
+    } catch (e) {
+        // No bloquear el cierre de sesión si falla la red
+    }
+}
+
+async function logout() {
+    const empActual = String(
+        sessionStorage.getItem('session_noEmp') ||
+        localStorage.getItem('session_noEmp') ||
+        localStorage.getItem('usuario_sesion') ||
+        ''
+    ).trim();
+
+    const regActual = String(
+        sessionStorage.getItem('session_regId') ||
+        localStorage.getItem('session_regId') ||
+        ''
+    ).trim();
+
+    try { sessionStorage.removeItem('sri_chats_abiertos_v1'); } catch (e) { }
+
+    await registrarSalidaChat_(empActual, regActual);
+
+    if (window.API && typeof window.API.limpiarSesionToken === 'function') {
+        window.API.limpiarSesionToken();
+    }
+
+    localStorage.removeItem('usuario_sesion');
+    localStorage.removeItem('session_userName');
+    localStorage.removeItem('session_noEmp');
+    localStorage.removeItem('session_regId');
+    localStorage.removeItem('session_area');
+    localStorage.removeItem('isLoggedIn');
+    localStorage.removeItem('usuarioActivo');
+    sessionStorage.removeItem('session_noEmp');
+    sessionStorage.removeItem('session_regId');
+    sessionStorage.removeItem('usuarioActivo');
+    limpiarPermisosEnSesion();
+    limpiarCacheSistemaAnterior();
+    window.location.href = 'login.html';
+}
+
 
 var AuthModule = {
 
@@ -190,12 +556,14 @@ var AuthModule = {
         }
     },
 
-    ejecutarLogin: async function () {
+    ejecutarLogin: async function (opciones = {}) {
         if (window._loginEnProceso) return;
         window._loginEnProceso = true;
 
         var usuarioInput = (document.getElementById('login-user')?.value || '').trim();
         var passwordInput = String(document.getElementById('login-pass')?.value ?? '');
+        const forzarCierre = Boolean(opciones && opciones.forzarCierre === true);
+        const dispositivo = obtenerEtiquetaDispositivoLogin_();
 
         if (!usuarioInput || !passwordInput) {
             mostrarAlertaSistema("Por favor llena todos los campos.");
@@ -227,7 +595,28 @@ var AuthModule = {
                 `;
             }
 
-            var res = await API.login(usuarioInput, passwordInput);
+            const [geo, ipLocal] = await Promise.all([
+                obtenerGeolocalizacionLogin_(forzarCierre ? 1500 : 8000),
+                obtenerIpPrivadaWebRTC_(700)
+            ]);
+
+            var res = await API.login(usuarioInput, passwordInput, {
+                dispositivo,
+                forzarCierre,
+                ...(geo ? { geo } : {}),
+                ...(ipLocal ? { ipLocal } : {})
+            });
+
+            if (res && !res.success && res.code === 'SESION_ACTIVA') {
+                AuthModule.restaurarBoton(btnIngresar, textoOriginal);
+                window._loginEnProceso = false;
+
+                const confirmar = await mostrarConfirmacionSesionActivaModal_(res.sesionActiva);
+                if (confirmar) {
+                    return AuthModule.ejecutarLogin({ forzarCierre: true });
+                }
+                return;
+            }
 
             if (res && res.success) {
                 limpiarPermisosEnSesion();
@@ -239,6 +628,7 @@ var AuthModule = {
                 const usuarioId = String(usuarioObj.usuario || res.usuario || noEmp || usuarioInput).trim();
                 const regId = (usuarioObj.SRIRegId !== undefined && usuarioObj.SRIRegId !== null) ? String(usuarioObj.SRIRegId).trim() : '';
                 const cenId = (usuarioObj.SRICenId !== undefined && usuarioObj.SRICenId !== null) ? String(usuarioObj.SRICenId).trim() : '';
+                const sessionId = res.sessionId ? String(res.sessionId).trim() : '';
 
                 localStorage.setItem('usuario_sesion', usuarioId);
                 localStorage.setItem('session_userName', nombreReal);
@@ -246,6 +636,7 @@ var AuthModule = {
                 localStorage.setItem('session_area', usuarioObj.area || res.area || "CIRNODIR");
                 if (regId) localStorage.setItem('session_regId', regId);
                 if (cenId) localStorage.setItem('centro_activo_actual', cenId);
+                if (sessionId) localStorage.setItem('sri_session_id', sessionId);
                 localStorage.setItem('isLoggedIn', 'true');
                 localStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
                 localStorage.setItem('ultima_seccion', 'home');
@@ -253,17 +644,23 @@ var AuthModule = {
                 try {
                     sessionStorage.setItem('session_noEmp', noEmp);
                     if (regId) sessionStorage.setItem('session_regId', regId);
+                    if (sessionId) sessionStorage.setItem('sri_session_id', sessionId);
                     sessionStorage.setItem('usuarioActivo', JSON.stringify(usuarioObj));
                 } catch (e) { }
 
                 const permisosDirectos = extraerMapaPermisos(res);
                 if (permisosDirectos && Object.keys(permisosDirectos).length > 0) {
                     guardarPermisosEnSesion(permisosDirectos);
+                    await precargarDatosSistemaEnLogin(noEmp, regId);
                 } else {
-                    const mapaPermisos = await obtenerPermisosPostLogin(res, usuarioId, noEmp);
+                    const [mapaPermisos] = await Promise.all([
+                        obtenerPermisosPostLogin(res, usuarioId, noEmp),
+                        precargarDatosSistemaEnLogin(noEmp, regId)
+                    ]);
                     guardarPermisosEnSesion(mapaPermisos);
                 }
 
+                await registrarPresenciaLoginChat_(noEmp, regId);
                 window.location.href = "./index.html";
             } else {
                 var msg = res && res.message ? res.message : "Número de empleado o contraseña incorrectos.";
@@ -285,12 +682,17 @@ var AuthModule = {
         boton.style.opacity = "1";
         boton.style.cursor = "pointer";
         boton.innerHTML = textoOriginal;
-    }
+    },
+
+    logout: logout
 };
 
 window.AuthModule = AuthModule;
+window.logout = logout;
 
 document.addEventListener("DOMContentLoaded", () => {
+    obtenerGeolocalizacionLogin_(8000);
+
     var passInput = document.getElementById('login-pass');
     if (passInput) {
         passInput.classList.remove('uppercase');
@@ -305,22 +707,6 @@ document.addEventListener("DOMContentLoaded", () => {
         btnToggle.addEventListener('click', AuthModule.togglePasswordVisibility);
     }
 });
-
-function logout() {
-    localStorage.removeItem('usuario_sesion');
-    localStorage.removeItem('session_userName');
-    localStorage.removeItem('session_noEmp');
-    localStorage.removeItem('session_regId');
-    localStorage.removeItem('session_area');
-    localStorage.removeItem('isLoggedIn');
-    localStorage.removeItem('usuarioActivo');
-    sessionStorage.removeItem('session_noEmp');
-    sessionStorage.removeItem('session_regId');
-    sessionStorage.removeItem('usuarioActivo');
-    limpiarPermisosEnSesion();
-    limpiarCacheSistemaAnterior();
-    window.location.href = 'login.html';
-}
 
 async function procesarAccesoExitoso(respuestaServidor) {
     limpiarPermisosEnSesion();
@@ -351,5 +737,6 @@ async function procesarAccesoExitoso(respuestaServidor) {
     ]);
 
     guardarPermisosEnSesion(mapaPermisos);
-    window.location.href = "main.html";
+    await registrarPresenciaLoginChat_(noEmp, regId);
+    window.location.href = "./index.html";
 }

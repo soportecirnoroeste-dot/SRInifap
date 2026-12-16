@@ -4,6 +4,7 @@
     let _permisoActualCache = null;
     let _centroRestringidoActual = "";
     let _cacheBiometricoPorClave = {};
+    let _tabActivaAsistencia = "paso1";
 
     document.addEventListener("DOMContentLoaded", function () {
         if (document.getElementById('selectCentroCargaAdmin') && typeof RhAsisCasc.cargarCamposPorRegional === "function") {
@@ -22,7 +23,7 @@
 
     function obtenerLlaveCacheBiometrico_(nivel, centroUsuario) {
         const base = obtenerClaveCacheAsis_();
-        const restriccion = (nivel < 3 && centroUsuario) ? RhAsisCasc.normalizarIdCentro(centroUsuario) : 'todos';
+        const restriccion = (nivel < 4 && centroUsuario) ? RhAsisCasc.normalizarIdCentro(centroUsuario) : 'todos';
         return `${base}_niv${nivel}_cen${restriccion}`;
     }
 
@@ -33,6 +34,73 @@
             "Hra.Registro", "Registro", "Fecha Reg.", "Día Reg.",
             "Retardo Men.", "Retardo Med.", "Retardo May.", "Falta"
         ],
+
+        urlsSistemasExternos: {
+            paso1: {
+                titulo: 'Paso 1 · Conexión Biométricos',
+                url: 'https://biometrico.inifap.gob.mx/LoginBio.aspx?ReturnUrl=%2f'
+            },
+            paso2: {
+                titulo: 'Paso 2 · Conexión y Baja de Rep. SIGI',
+                url: 'https://sigi.inifap.gob.mx/Login.aspx?ReturnUrl=%2flogueo.aspx'
+            }
+        },
+
+        abrirVentanaBiometrico: function () {
+            const config = RhAsisCasc.urlsSistemasExternos.paso1;
+            if (!config) return null;
+            const ancho = Math.min(1280, Math.floor(window.screen.availWidth * 0.9));
+            const alto = Math.min(820, Math.floor(window.screen.availHeight * 0.88));
+            const izquierda = Math.max(0, Math.floor((window.screen.availWidth - ancho) / 2));
+            const arriba = Math.max(0, Math.floor((window.screen.availHeight - alto) / 2));
+
+            const win = window.open(
+                config.url,
+                config.ventanaNombre,
+                `width=${ancho},height=${alto},left=${izquierda},top=${arriba},resizable=yes,scrollbars=yes,status=yes`
+            );
+            if (win && typeof win.focus === 'function') {
+                win.focus();
+            }
+            return win;
+        },
+
+        cambiarTabAsistencia: function (tabId) {
+            const tabsValidas = ['paso1', 'paso2', 'paso3'];
+            if (!tabsValidas.includes(tabId)) return;
+            _tabActivaAsistencia = tabId;
+
+            tabsValidas.forEach(id => {
+                const btn = document.getElementById(`tab-btn-${id}`);
+                const panel = document.getElementById(`tab-panel-${id}`);
+                const activo = (id === tabId);
+
+                if (btn) {
+                    btn.className = activo
+                        ? "px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer bg-[#249444] text-white shadow-xs"
+                        : "px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer bg-stone-100 hover:bg-stone-200 text-stone-700";
+                }
+                if (panel) {
+                    panel.classList.toggle('hidden', !activo);
+                }
+            });
+
+            if (tabId === 'paso1' || tabId === 'paso2') {
+                const iframe = document.getElementById(`iframe-${tabId}`);
+                const config = RhAsisCasc.urlsSistemasExternos[tabId];
+                if (iframe && config && (!iframe.getAttribute('src') || iframe.getAttribute('src') === 'about:blank')) {
+                    iframe.src = config.url;
+                }
+            }
+        },
+
+        recargarIframeTab: function (tabId) {
+            const iframe = document.getElementById(`iframe-${tabId}`);
+            const config = RhAsisCasc.urlsSistemasExternos[tabId];
+            if (iframe && config) {
+                iframe.src = config.url;
+            }
+        },
 
         normalizarIdCentro: function (valor) {
             if (valor === null || valor === undefined) return "";
@@ -183,6 +251,32 @@
             const modId = String(configModulo.claveDep || "5").trim();
             const submoduloActual = localStorage.getItem('submoduloActivoId') || new URLSearchParams(window.location.search).get('seccion') || "";
 
+            const usuarioActivo = (() => {
+                try { return JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { return {}; }
+            })();
+            const moduloNombreCorto = usuarioActivo.SRIModNomC || configModulo.deptoKey || "";
+
+            if (window.API && typeof window.API.obtenerPermisoSubmodulo === "function" && numEmp) {
+                try {
+                    const res = await window.API.obtenerPermisoSubmodulo({
+                        numEmp: numEmp,
+                        empAutor: numEmp,
+                        noEmpleadoSesion: numEmp,
+                        modId: modId,
+                        moduloNombre: moduloNombreCorto,
+                        submoduloNombre: submoduloActual
+                    });
+
+                    if (res && res.success && res.permiso !== undefined) {
+                        const niv = parseInt(res.permiso, 10);
+                        _permisoActualCache = niv;
+                        return { permiso: niv, numEmp };
+                    }
+                } catch (e) {
+                    console.warn("⚠️ [DINÁMICO] Falló consulta remota, usando respaldo local:", e);
+                }
+            }
+
             if (window.AppPermisos && typeof window.AppPermisos.obtenerPermiso === "function") {
                 const mapa = typeof window.AppPermisos.obtenerMapa === "function" ? window.AppPermisos.obtenerMapa() : {};
                 if (mapa && Object.keys(mapa).length > 0 && submoduloActual) {
@@ -195,40 +289,11 @@
                 }
             }
 
-            const apiCall = window.callAppsScript || window.FetchAPI;
-            const usuarioActivo = (() => {
-                try { return JSON.parse(localStorage.getItem('usuarioActivo') || '{}'); } catch (e) { return {}; }
-            })();
-            const moduloNombreCorto = usuarioActivo.SRIModNomC || configModulo.deptoKey || "";
-
-            if (!apiCall || !numEmp) {
-                return { permiso: 0, numEmp };
-            }
-
-            try {
-                const res = await apiCall("obtenerPermisoSubmoduloSQL", {
-                    numEmp: numEmp,
-                    empAutor: numEmp,
-                    noEmpleadoSesion: numEmp,
-                    modId: modId,
-                    moduloNombre: moduloNombreCorto,
-                    submoduloNombre: submoduloActual
-                });
-
-                if (res && res.success && res.permiso !== undefined) {
-                    const niv = parseInt(res.permiso, 10);
-                    _permisoActualCache = niv;
-                    return { permiso: niv, numEmp };
-                }
-            } catch (e) {
-                console.error("❌ [DINÁMICO] Error al consultar permisos en:", e);
-            }
-
             return { permiso: 0, numEmp };
         },
 
         obtenerClaveCentroActual: function () {
-            const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 3);
+            const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 4);
             const selectCentro = document.getElementById('selectCentroCargaAdmin');
 
             if (!puedeElegirCentro) {
@@ -244,21 +309,20 @@
         },
 
         cargarCamposPorRegional: async function (forzarRecarga = false) {
-            if (_permisoActualCache !== null && _permisoActualCache < 3) {
+            if (_permisoActualCache !== null && _permisoActualCache < 4) {
                 return;
             }
 
-            const apiCall = window.callAppsScript || window.FetchAPI;
             const selectElement = document.getElementById('selectCentroCargaAdmin');
 
-            if (!selectElement || selectElement.tagName !== 'SELECT' || !apiCall) return;
+            if (!selectElement || selectElement.tagName !== 'SELECT' || !window.API || typeof window.API.obtenerCamposPorRegional !== 'function') return;
             if (!forzarRecarga && _camposCargadosEnSesion && selectElement.options.length > 1) return;
 
             const numEmp = RhAsisCasc.obtenerNumEmpleadoLogueado();
             const regId = RhAsisCasc.obtenerRegionUsuarioLogueado();
 
             try {
-                const res = await apiCall("obtenerCamposPorRegionalSQL", {
+                const res = await window.API.obtenerCamposPorRegional({
                     ...(regId ? { regId: regId } : {}),
                     ...(numEmp ? { empAutor: numEmp, noEmpleadoSesion: numEmp, usuario: numEmp } : {})
                 });
@@ -335,13 +399,21 @@
             const permisoUsuario = datosPermiso.permiso;
             _permisoActualCache = permisoUsuario;
 
-            const puedeElegirCentro = (permisoUsuario >= 3);
+            const puedeElegirCentro = (permisoUsuario >= 4);
             const centroUsuario = RhAsisCasc.obtenerCentroUsuarioLogueado();
             _centroRestringidoActual = !puedeElegirCentro ? centroUsuario : "";
 
             const etiquetaCentroListado = (!puedeElegirCentro && centroUsuario)
                 ? ` <span class="text-[#249444]">— CENTRO ${centroUsuario}</span>`
                 : "";
+
+            const esHttps = window.location.protocol === 'https:';
+            const avisoBioHttp = esHttps
+                ? `<span class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">Sitio en HTTP: si el navegador bloquea el marco, usa "Abrir en ventana".</span>`
+                : '';
+
+            const urlBio = RhAsisCasc.urlsSistemasExternos.paso1.url;
+            const urlSigi = RhAsisCasc.urlsSistemasExternos.paso2.url;
 
             const filtroCentroHtml = puedeElegirCentro ? `
                 <div class="flex flex-col gap-1">
@@ -365,105 +437,162 @@
             contenedor.innerHTML = `
                 <div class="space-y-6 animate-fade-in pb-10">
                     <div class="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 space-y-6">
-                        <div class="flex items-center justify-between mb-6 pb-4 border-b border-stone-100 flex-wrap gap-3">
+                        <div class="flex items-center justify-between pb-4 border-b border-stone-100 flex-wrap gap-3">
                             <div class="flex items-center gap-3">
                                 <div class="p-2.5 bg-[#f0fdf4] border border-[#c6f6d5] text-[#059669] rounded-xl flex items-center justify-center">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21a8 8 0 0 1 13.292-6"/><circle cx="10" cy="8" r="5"/><path d="m16 19 2 2 4-4"/></svg>
                                 </div>
                                 <div>
                                     <h3 class="font-black text-stone-800 text-lg uppercase tracking-wide">CONTROL DE ASISTENCIA</h3>
-                                    <p class="text-xs text-stone-500">Gestión y carga masiva de biométricos</p>
+                                    <p class="text-xs text-stone-500">Flujo en 3 pasos: Biométricos, SIGI y Gestión Interna</p>
                                 </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2 bg-stone-50 p-1.5 rounded-2xl border border-stone-200">
+                                <button type="button" id="tab-btn-paso1" onclick="RhAsisCasc.cambiarTabAsistencia('paso1')"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer bg-[#249444] text-white shadow-xs">
+                                    <span>Paso 1 · Conexión Biométricos</span>
+                                </button>
+                                <button type="button" id="tab-btn-paso2" onclick="RhAsisCasc.cambiarTabAsistencia('paso2')"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer bg-stone-100 hover:bg-stone-200 text-stone-700">
+                                    <span>Paso 2 · Conexión SIGI</span>
+                                </button>
+                                <button type="button" id="tab-btn-paso3" onclick="RhAsisCasc.cambiarTabAsistencia('paso3')"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer bg-stone-100 hover:bg-stone-200 text-stone-700">
+                                    <span>Paso 3 · Gestión y Carga</span>
+                                </button>
                             </div>
                         </div>
 
-                        <div class="bg-stone-50/60 rounded-2xl border border-stone-200 p-5 space-y-4">
-                            <div class="flex flex-col gap-4">
-                                <input type="file" id="uploadBiometrico" class="hidden" accept=".xlsx, .xlsm, .csv" onchange="RhAsisCasc.manejarCargaYGuardadoAutomatico(this)">
+                        <!-- TAB 1: CONEXIÓN BIOMÉTRICOS -->
+                        <div id="tab-panel-paso1" class="space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-3 bg-stone-50/70 p-4 rounded-2xl border border-stone-200">
+                                <div>
+                                    <h4 class="font-bold text-stone-800 text-sm">Paso 1 · Conexión Biométricos</h4>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="RhAsisCasc.recargarIframeTab('paso1')"
+                                        class="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl text-xs font-bold transition cursor-pointer">
+                                        Recargar
+                                    </button>
+                                    <a href="${urlBio}" target="_blank" rel="noopener noreferrer"
+                                        class="px-3.5 py-2 bg-[#249444] hover:bg-[#1e7a37] text-white rounded-xl text-xs font-bold transition no-underline">
+                                        Abrir en ventana
+                                    </a>
+                                    <button type="button" onclick="RhAsisCasc.cambiarTabAsistencia('paso2')"
+                                        class="px-3.5 py-2 bg-stone-800 hover:bg-stone-900 text-white rounded-xl text-xs font-bold transition cursor-pointer">
+                                        Ir a Paso 2 →
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="w-full rounded-2xl overflow-hidden border border-stone-200 bg-stone-50">
+                                <iframe id="iframe-paso1" src="${urlBio}" title="Conexión Biométricos"
+                                    class="w-full h-[74vh] min-h-[540px] border-0 block"></iframe>
+                            </div>
+                        </div>
 
-                                <div class="flex flex-wrap items-center justify-between gap-3 w-full">
-                                    <div class="flex items-center gap-4 flex-wrap">
-                                        <h4 class="font-bold text-stone-800 text-sm">Gestión de Asistencias</h4>
-                                        ${selectorCentroHtml}
-                                    </div>
+                        <!-- TAB 2: CONEXIÓN SIGI -->
+                        <div id="tab-panel-paso2" class="hidden space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-3 bg-stone-50/70 p-4 rounded-2xl border border-stone-200">
+                                <div>
+                                    <h4 class="font-bold text-stone-800 text-sm">Paso 2 · Conexión SIGI</h4>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="RhAsisCasc.recargarIframeTab('paso2')"
+                                        class="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl text-xs font-bold transition cursor-pointer">
+                                        Recargar
+                                    </button>
+                                    <a href="${urlSigi}" target="_blank" rel="noopener noreferrer"
+                                        class="px-3.5 py-2 bg-[#249444] hover:bg-[#1e7a37] text-white rounded-xl text-xs font-bold transition no-underline">
+                                        Abrir en ventana
+                                    </a>
+                                    <button type="button" onclick="RhAsisCasc.cambiarTabAsistencia('paso3')"
+                                        class="px-3.5 py-2 bg-stone-800 hover:bg-stone-900 text-white rounded-xl text-xs font-bold transition cursor-pointer">
+                                        Ir a Paso 3 →
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="w-full rounded-2xl overflow-hidden border border-stone-200 bg-stone-50">
+                                <iframe id="iframe-paso2" src="about:blank" title="Conexión SIGI"
+                                    class="w-full h-[74vh] min-h-[540px] border-0 block"></iframe>
+                            </div>
+                        </div>
 
-                                    <div class="flex flex-wrap items-end gap-2">
-                                        <div class="flex flex-col gap-1">
-                                            <span class="text-[10px] font-bold text-[#249444] uppercase tracking-wider">Paso 1</span>
-                                            <a href="http://biometrico.inifap.gob.mx/LoginBio.aspx?ReturnUrl=%2f" target="_blank" rel="noopener noreferrer" class="px-4 py-2 bg-stone-800 hover:bg-stone-900 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-xs cursor-pointer h-[34px] no-underline">
-                                                <span>Conexión Biometricos</span>
-                                            </a>
+                        <!-- TAB 3: GESTIÓN Y CARGA DE DATOS -->
+                        <div id="tab-panel-paso3" class="hidden space-y-6">
+                            <div class="bg-stone-50/60 rounded-2xl border border-stone-200 p-5 space-y-4">
+                                <div class="flex flex-col gap-4">
+                                    <input type="file" id="uploadBiometrico" class="hidden" accept=".xlsx, .xlsm, .csv" onchange="RhAsisCasc.manejarCargaYGuardadoAutomatico(this)">
+
+                                    <div class="flex flex-wrap items-center justify-between gap-3 w-full">
+                                        <div class="flex items-center gap-4 flex-wrap">
+                                            <h4 class="font-bold text-stone-800 text-sm">Paso 3 · Gestión de Asistencias</h4>
+                                            ${selectorCentroHtml}
                                         </div>
 
-                                        <div class="flex flex-col gap-1">
-                                            <span class="text-[10px] font-bold text-[#249444] uppercase tracking-wider">Paso 2</span>
-                                            <a href="https://sigi.inifap.gob.mx/Login.aspx?ReturnUrl=%2flogueo.aspx" target="_blank" rel="noopener noreferrer" class="px-4 py-2 bg-stone-800 hover:bg-stone-900 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-xs cursor-pointer h-[34px] no-underline">
-                                                <span>Login SIGI</span>
-                                            </a>
-                                        </div>
-
-                                        <div class="flex flex-col gap-1">
-                                            <span class="text-[10px] font-bold text-[#249444] uppercase tracking-wider">Paso 3</span>
+                                        <div class="flex flex-wrap items-center gap-2">
                                             <button id="labelCargaDatos" class="px-4 py-2 bg-[#249444] text-white rounded-xl text-xs font-bold hover:bg-[#1e7a37] transition flex items-center gap-2 cursor-pointer shadow-xs h-[34px]" onclick="document.getElementById('uploadBiometrico').click();">
                                                 <span id="textoCargaBtn">Carga de Datos</span>
                                             </button>
+
+                                            <button id="exportBtn" disabled onclick="if(window.RhAsisCasc && typeof RhAsisCasc.exportarExcelCasc === 'function') RhAsisCasc.exportarExcelCasc()" class="px-4 py-2 bg-[#249444] text-white rounded-xl text-xs font-bold hover:bg-[#1e7a37] transition flex items-center gap-2 shadow-xs opacity-60 cursor-not-allowed h-[34px]">
+                                                <span id="exportText">Exportar Información</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
+                                <div class="px-6 py-4 border-b border-stone-100 flex justify-between items-center bg-white flex-wrap gap-3">
+                                    <h4 class="font-bold text-stone-800 text-xs uppercase tracking-wider">
+                                        LISTADO DE <span id="contadorRegistrosBio">0</span> REGISTROS DE BIOMÉTRICO${etiquetaCentroListado}
+                                    </h4>
+
+                                    <div class="flex flex-wrap items-end gap-3">
+                                        <div class="flex flex-col gap-1">
+                                            <label for="filtroFechaDesde" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">De</label>
+                                            <input type="date" id="filtroFechaDesde" onchange="RhAsisCasc.aplicarFiltrosCombinados()"
+                                                class="px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] text-stone-700 shadow-xs cursor-pointer">
                                         </div>
 
-                                        <button id="exportBtn" disabled onclick="if(window.RhAsisCasc && typeof RhAsisCasc.exportarExcelCasc === 'function') RhAsisCasc.exportarExcelCasc()" class="px-4 py-2 bg-[#249444] text-white rounded-xl text-xs font-bold hover:bg-[#1e7a37] transition flex items-center gap-2 shadow-xs opacity-60 cursor-not-allowed h-[34px]">
-                                            <span id="exportText">Exportar Información</span>
-                                        </button>
+                                        <div class="flex flex-col gap-1">
+                                            <label for="filtroFechaHasta" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Hasta</label>
+                                            <input type="date" id="filtroFechaHasta" onchange="RhAsisCasc.aplicarFiltrosCombinados()"
+                                                class="px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] text-stone-700 shadow-xs cursor-pointer">
+                                        </div>
+
+                                        <div class="flex flex-col gap-1">
+                                            <label for="filtroNumEmpBio" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">N° Empleado</label>
+                                            <input type="text" id="filtroNumEmpBio" oninput="RhAsisCasc.aplicarFiltrosCombinados()" placeholder="Núm..."
+                                                class="w-32 px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] transition-all shadow-xs text-stone-700">
+                                        </div>
+
+                                        ${filtroCentroHtml}
                                     </div>
                                 </div>
-                            </div>
-                        </div>
 
-                        <div class="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
-                            <div class="px-6 py-4 border-b border-stone-100 flex justify-between items-center bg-white flex-wrap gap-3">
-                                <h4 class="font-bold text-stone-800 text-xs uppercase tracking-wider">
-                                    LISTADO DE <span id="contadorRegistrosBio">0</span> REGISTROS DE BIOMÉTRICO${etiquetaCentroListado}
-                                </h4>
-
-                                <div class="flex flex-wrap items-end gap-3">
-                                    <div class="flex flex-col gap-1">
-                                        <label for="filtroFechaDesde" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">De</label>
-                                        <input type="date" id="filtroFechaDesde" onchange="RhAsisCasc.aplicarFiltrosCombinados()"
-                                            class="px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] text-stone-700 shadow-xs cursor-pointer">
-                                    </div>
-
-                                    <div class="flex flex-col gap-1">
-                                        <label for="filtroFechaHasta" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Hasta</label>
-                                        <input type="date" id="filtroFechaHasta" onchange="RhAsisCasc.aplicarFiltrosCombinados()"
-                                            class="px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] text-stone-700 shadow-xs cursor-pointer">
-                                    </div>
-
-                                    <div class="flex flex-col gap-1">
-                                        <label for="filtroNumEmpBio" class="text-[10px] font-bold text-stone-500 uppercase tracking-wider">N° Empleado</label>
-                                        <input type="text" id="filtroNumEmpBio" oninput="RhAsisCasc.aplicarFiltrosCombinados()" placeholder="Núm..."
-                                            class="w-32 px-3 py-2 bg-white border border-stone-200 rounded-xl text-xs uppercase outline-none focus:ring-2 focus:ring-[#249444] transition-all shadow-xs text-stone-700">
-                                    </div>
-
-                                    ${filtroCentroHtml}
+                                <div id="gridContentBio" class="max-h-[500px] overflow-y-auto overflow-x-auto custom-scrollbar">
+                                    <table class="w-full text-[11px] text-left border-collapse min-w-[950px]">
+                                        <thead class="bg-stone-50 font-bold text-stone-700 sticky top-0 z-10 border-b border-stone-200">
+                                            <tr>${RhAsisCasc.rawHeaderGlobal.map(h => `<th class="p-3 border-b border-stone-200 text-center whitespace-nowrap">${h}</th>`).join('')}</tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td colspan="${RhAsisCasc.rawHeaderGlobal.length}" class="py-12 text-center text-stone-400 italic font-medium">
+                                                    SINCRONIZANDO DATOS...
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
                                 </div>
-                            </div>
-
-                            <div id="gridContentBio" class="max-h-[500px] overflow-y-auto overflow-x-auto custom-scrollbar">
-                                <table class="w-full text-[11px] text-left border-collapse min-w-[950px]">
-                                    <thead class="bg-stone-50 font-bold text-stone-700 sticky top-0 z-10 border-b border-stone-200">
-                                        <tr>${RhAsisCasc.rawHeaderGlobal.map(h => `<th class="p-3 border-b border-stone-200 text-center whitespace-nowrap">${h}</th>`).join('')}</tr>
-                                    </thead>
-                                    <tbody>
-                                        <tr>
-                                            <td colspan="${RhAsisCasc.rawHeaderGlobal.length}" class="py-12 text-center text-stone-400 italic font-medium">
-                                                SINCRONIZANDO DATOS...
-                                            </td>
-                                        </tr>
-                                    </tbody>
-                                </table>
                             </div>
                         </div>
                     </div>
                 </div>
             `;
+
+            RhAsisCasc.cambiarTabAsistencia('paso1');
 
             const llaveCache = obtenerLlaveCacheBiometrico_(permisoUsuario, centroUsuario);
             const tieneCache = Array.isArray(_cacheBiometricoPorClave[llaveCache]) && _cacheBiometricoPorClave[llaveCache].length > 0;
@@ -483,7 +612,6 @@
 
             const labelCarga = document.getElementById('labelCargaDatos');
             const textCarga = document.getElementById('textoCargaBtn');
-            const apiCall = window.callAppsScript || window.FetchAPI;
             const numEmpSesion = RhAsisCasc.obtenerNumEmpleadoLogueado();
 
             try {
@@ -551,7 +679,7 @@
                     return;
                 }
 
-                const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 3);
+                const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 4);
                 const selectCentro = document.getElementById('selectCentroCargaAdmin');
 
                 if (puedeElegirCentro && selectCentro && selectCentro.tagName === 'SELECT' && selectCentro.selectedIndex >= 0) {
@@ -587,8 +715,8 @@
                 const fechaPrimerRegistroNorm = RhAsisCasc.normalizarFechaFiltro(rawFechaPrimerRegistro);
                 const claveCentroSeleccionado = RhAsisCasc.obtenerClaveCentroActual();
 
-                if (apiCall) {
-                    const verificacion = await apiCall("verificarFechaBiometrico", {
+                if (window.API && typeof window.API.verificarBiometrico === 'function' && typeof window.API.guardarBiometrico === 'function') {
+                    const verificacion = await window.API.verificarBiometrico({
                         numEmp: primerNumEmp,
                         fecha: fechaPrimerRegistroNorm,
                         ...(numEmpSesion ? { empAutor: numEmpSesion, noEmpleadoSesion: numEmpSesion, usuario: numEmpSesion } : {})
@@ -649,7 +777,7 @@
                             ];
                         });
 
-                        const resultado = await apiCall("guardarBiometrico", {
+                        const resultado = await window.API.guardarBiometrico({
                             filas: rowsParaSql,
                             ...(numEmpSesion ? { empAutor: numEmpSesion, noEmpleadoSesion: numEmpSesion, usuario: numEmpSesion } : {})
                         });
@@ -693,16 +821,15 @@
                     return;
                 }
 
-                const apiCall = window.callAppsScript || window.FetchAPI;
-                if (!apiCall) return;
+                if (!window.API || typeof window.API.listarBiometricoPlano !== 'function') return;
 
                 const payload = {
                     nivel: nivel,
                     ...(numEmpSesion ? { empAutor: numEmpSesion, noEmpleadoSesion: numEmpSesion, usuario: numEmpSesion } : {}),
-                    ...((nivel < 3 && centroUsuario) ? { cenId: centroUsuario } : {})
+                    ...((nivel < 4 && centroUsuario) ? { cenId: centroUsuario } : {})
                 };
 
-                const res = await apiCall("obtenerTodosLosRegistrosPlano", payload);
+                const res = await window.API.listarBiometricoPlano(payload);
                 let listaRegistros = [];
 
                 if (res) {
@@ -846,7 +973,7 @@
             const fechaHasta = document.getElementById('filtroFechaHasta')?.value || "";
             const numEmpFiltro = document.getElementById('filtroNumEmpBio')?.value.toLowerCase().trim() || "";
             const centroFiltro = document.getElementById('filtroCentroBio')?.value.toLowerCase().trim() || "";
-            const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 3);
+            const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 4);
             const centroRestringido = (!puedeElegirCentro && _centroRestringidoActual)
                 ? RhAsisCasc.normalizarIdCentro(_centroRestringidoActual)
                 : "";
@@ -889,7 +1016,7 @@
             const exportText = document.getElementById('exportText');
 
             try {
-                const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 3);
+                const puedeElegirCentro = (_permisoActualCache !== null && _permisoActualCache >= 4);
                 const selectCarga = document.getElementById('selectCentroCargaAdmin') || document.getElementById('selectCentroCarga') || document.getElementById('selectCentro') || document.getElementById('filtroCentroBio');
                 const inputFiltroTabla = document.getElementById('filtroCentroTabla') || document.getElementById('inputFiltroCentro');
 
@@ -911,13 +1038,36 @@
                     return;
                 }
 
-                let centroRealDelGrid = "";
-                if (registrosAExportar && registrosAExportar.length > 0) {
-                    const primeraFila = registrosAExportar[0];
-                    const rawCentro = Array.isArray(primeraFila) ? primeraFila[0] : (primeraFila.Centro || primeraFila.SRICenId || "");
-                    centroRealDelGrid = String(rawCentro).split('-')[0].trim();
-                }
+                const normalizarFilaExport = (r) => {
+                    if (Array.isArray(r)) {
+                        return [
+                            r[0] ?? "", r[1] ?? "", r[2] ?? "", r[3] ?? "",
+                            r[4] ?? "", r[5] ?? "", r[6] ?? "", r[7] ?? "",
+                            r[8] ?? "", r[9] ?? "", r[10] ?? "", r[11] ?? "",
+                            r[12] ?? ""
+                        ];
+                    }
+                    return [
+                        r.Centro ?? r.SRICenId ?? "",
+                        r.NumEmp ?? r.SRIPerNumE ?? "",
+                        r.SRICtrlAHrE ?? r["Hra.Entrada"] ?? "",
+                        r.SRICtrlAHrS ?? r["Hra. Salida"] ?? "",
+                        r.SRICtrlAHrRg ?? r["Hra.Registro"] ?? "",
+                        r.SRICtrlAReg ?? r["Registro"] ?? "",
+                        r.SRICtrlAFeRg ?? r["Fecha Reg."] ?? "",
+                        r.SRICtrlADia ?? r["Día Reg."] ?? "",
+                        r.SRICtrlAMen ?? r["Retardo Men."] ?? "",
+                        r.SRICtrlAMed ?? r["Retardo Med."] ?? "",
+                        r.SRICtrlAMay ?? r["Retardo May."] ?? "",
+                        r.SRICtrlAFalta ?? r["Falta"] ?? "",
+                        r.NomEmp ?? r.SRIEmpNom ?? ""
+                    ];
+                };
 
+                const filasNormalizadas = registrosAExportar.map(normalizarFilaExport);
+
+                const rawCentro = String(filasNormalizadas[0][0] || "");
+                const centroRealDelGrid = rawCentro.split('-')[0].trim();
                 const centroFinalArchivo = centroRealDelGrid || valSelectCarga || valFiltroTabla || _centroRestringidoActual || "Gen";
 
                 if (typeof ExcelJS === 'undefined') {
@@ -943,9 +1093,8 @@
                 } catch (err) { }
 
                 const mapearRegistros = (lista) => {
-                    return lista.map(r => {
-                        const celdas = Array.isArray(r) ? [...r] : RhAsisCasc.rawHeaderGlobal.map(h => r[h] || "");
-                        return celdas.map((c, index) => {
+                    return lista.map(celdas => {
+                        return celdas.slice(0, 12).map((c, index) => {
                             let val = c;
                             if (index === 2 || index === 3) {
                                 val = RhAsisCasc.extraerHoraLegible ? RhAsisCasc.extraerHoraLegible(val, false) : val;
@@ -964,13 +1113,13 @@
 
                 const gruposAProcesar = {};
                 if (!numEmpFiltro) {
-                    registrosAExportar.forEach(row => {
+                    filasNormalizadas.forEach(row => {
                         const empId = String(row[1] || "S_N").trim();
                         if (!gruposAProcesar[empId]) gruposAProcesar[empId] = [];
                         gruposAProcesar[empId].push(row);
                     });
                 } else {
-                    gruposAProcesar[`Emp_${numEmpFiltro}`] = registrosAExportar;
+                    gruposAProcesar[`Emp_${numEmpFiltro}`] = filasNormalizadas;
                 }
 
                 const chavesGrupos = Object.keys(gruposAProcesar);
@@ -987,15 +1136,7 @@
                     const rowsMapeadas = mapearRegistros(filasGrupo);
                     const etiquetaEmp = numEmpFiltro ? numEmpFiltro : key.replace(/^Emp_/, '');
 
-                    let nombreEmpleadoEncontrado = "";
-                    if (filasGrupo && filasGrupo.length > 0) {
-                        const primeraFila = filasGrupo[0];
-                        if (Array.isArray(primeraFila) && primeraFila[12]) {
-                            nombreEmpleadoEncontrado = String(primeraFila[12]).trim();
-                        } else if (typeof primeraFila === 'object' && primeraFila.NomEmp) {
-                            nombreEmpleadoEncontrado = String(primeraFila.NomEmp).trim();
-                        }
-                    }
+                    const nombreEmpleadoEncontrado = String(filasGrupo[0]?.[12] || "").trim();
 
                     const textoIncidencias = nombreEmpleadoEncontrado
                         ? `INCIDENCIAS DEL EMPLEADO: ${etiquetaEmp} - ${nombreEmpleadoEncontrado.toUpperCase()}`
@@ -1062,13 +1203,15 @@
                         let fontColor = "000000";
                         let isBold = false;
 
-                        if (dRow[11]) {
+                        const tieneMarca = (v) => v !== null && v !== undefined && String(v).trim() !== "" && String(v).trim() !== "0";
+
+                        if (tieneMarca(dRow[11])) {
                             bgColor = "FF0000"; fontColor = "FFFFFF"; isBold = true;
-                        } else if (dRow[10]) {
+                        } else if (tieneMarca(dRow[10])) {
                             bgColor = "E46C0A"; fontColor = "FFFFFF"; isBold = true;
-                        } else if (dRow[9]) {
+                        } else if (tieneMarca(dRow[9])) {
                             bgColor = "FFC000"; isBold = true;
-                        } else if (dRow[8]) {
+                        } else if (tieneMarca(dRow[8])) {
                             bgColor = "FFFF00"; isBold = true;
                         }
 

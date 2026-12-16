@@ -157,30 +157,57 @@ const SistemaGlobal = {
         );
     },
 
+    tieneNivelCincoEnMapa_(mapa) {
+        if (window.AppPermisos && typeof window.AppPermisos.esAdminNivelCinco === 'function') {
+            if (window.AppPermisos.esAdminNivelCinco()) return true;
+        }
+        if (!mapa || typeof mapa !== 'object') return false;
+        for (const kDep of Object.keys(mapa)) {
+            const valDep = mapa[kDep];
+            if (valDep && typeof valDep === 'object') {
+                if (Number(valDep.nivper ?? valDep.nivPer ?? valDep.nivel ?? 0) >= 5 || Number(valDep.poderTotal) === 1) {
+                    return true;
+                }
+                for (const kSub of Object.keys(valDep)) {
+                    const valSub = valDep[kSub];
+                    if (valSub && typeof valSub === 'object') {
+                        if (Number(valSub.nivper ?? valSub.nivPer ?? valSub.nivel ?? 0) >= 5 || Number(valSub.poderTotal) === 1) {
+                            return true;
+                        }
+                    }
+                }
+            } else if (Number(valDep) >= 5) {
+                return true;
+            }
+        }
+        return false;
+    },
+
     async inicializarMain() {
         const noEmp = this.obtenerNumeroEmpleadoActual();
         const [permisosUsuario] = await Promise.all([
-            this.resolverPermisosUsuario(noEmp),
-            this.asegurarCatalogosCargados()
+            this.resolverPermisosUsuario(noEmp, true),
+            this.asegurarCatalogosCargados(true)
         ]);
         window.userPermisosCache = permisosUsuario;
         window.userNoEmpCache = noEmp;
         await this.actualizarEncabezadoRegional();
     },
 
-    async asegurarCatalogosCargados() {
+    async asegurarCatalogosCargados(forzarRed = false) {
         const claveCache = this.obtenerClaveCache_();
         const datosEnCache = localStorage.getItem(`sistema_cache_datos_${claveCache}`);
         const tiempoCache = localStorage.getItem(`sistema_cache_tiempo_${claveCache}`);
         const ahora = new Date().getTime();
 
-        if (datosEnCache && tiempoCache && (ahora - Number(tiempoCache) < 30 * 60 * 1000)) {
+        if (!forzarRed && datosEnCache && tiempoCache && (ahora - Number(tiempoCache) < 30 * 60 * 1000)) {
             try {
                 const parseado = JSON.parse(datosEnCache);
                 const depsCache = parseado?.departamentos || parseado?.modulos || [];
                 const subsCache = parseado?.submodulos || [];
+                const regsCache = parseado?.regionales || [];
 
-                if (depsCache.length > 0 && subsCache.length > 0) {
+                if (depsCache.length > 0 && subsCache.length > 0 && regsCache.length > 0) {
                     this.datos = parseado;
                     window.allSubModulosData = subsCache;
                     window.allModulosData = depsCache;
@@ -189,26 +216,33 @@ const SistemaGlobal = {
             } catch (e) { }
         }
 
-        if (typeof window.callAppsScript === 'function') {
-            try {
-                const noEmp = this.obtenerNumeroEmpleadoActual();
-                const respuestaRed = await window.callAppsScript("obtenerDatosSistema", {
+        if (window.API && typeof window.API.obtenerCatalogoGral === 'function') {
+            const noEmp = this.obtenerNumeroEmpleadoActual();
+            const payloadCatalogo = {
+                estatus: 'ACTIVO',
+                ...(noEmp ? {
                     empAutor: noEmp,
                     noEmpleadoSesion: noEmp,
                     usuario: noEmp
-                });
-                if (respuestaRed) {
-                    const depsRed = respuestaRed.departamentos || respuestaRed.modulos || [];
-                    const subsRed = respuestaRed.submodulos || [];
-                    window.allSubModulosData = subsRed;
-                    window.allModulosData = depsRed;
-                    if (depsRed.length > 0 || subsRed.length > 0) {
-                        this.guardarEnCache(respuestaRed);
+                } : {})
+            };
+
+            for (let intento = 0; intento < 2; intento++) {
+                try {
+                    const respuestaRed = await window.API.obtenerCatalogoGral(payloadCatalogo);
+                    if (respuestaRed && respuestaRed.success !== false) {
+                        const depsRed = respuestaRed.departamentos || respuestaRed.modulos || [];
+                        const subsRed = respuestaRed.submodulos || [];
+                        window.allSubModulosData = subsRed;
+                        window.allModulosData = depsRed;
+                        if (depsRed.length > 0 || subsRed.length > 0) {
+                            this.guardarEnCache(respuestaRed);
+                            this.datos = respuestaRed;
+                            return respuestaRed;
+                        }
                     }
-                    this.datos = respuestaRed;
-                    return respuestaRed;
-                }
-            } catch (err) { }
+                } catch (err) { }
+            }
         }
 
         return this.datos || { departamentos: [], submodulos: [], regionales: [], campos: [] };
@@ -230,13 +264,16 @@ const SistemaGlobal = {
             }
         } catch (e) { }
 
-        if ((!regionales || regionales.length === 0) && typeof window.callAppsScript === 'function') {
+        if ((!regionales || regionales.length === 0) && window.API && typeof window.API.obtenerCatalogoGral === 'function') {
             try {
                 const noEmp = this.obtenerNumeroEmpleadoActual();
-                const resp = await window.callAppsScript('obtenerDatosSistema', {
-                    empAutor: noEmp,
-                    noEmpleadoSesion: noEmp,
-                    usuario: noEmp
+                const resp = await window.API.obtenerCatalogoGral({
+                    estatus: 'ACTIVO',
+                    ...(noEmp ? {
+                        empAutor: noEmp,
+                        noEmpleadoSesion: noEmp,
+                        usuario: noEmp
+                    } : {})
                 });
                 if (resp && Array.isArray(resp.regionales)) {
                     regionales = resp.regionales;
@@ -256,40 +293,47 @@ const SistemaGlobal = {
         this.renderizarRegional(claveRegUser, regionales);
     },
 
-    async resolverPermisosUsuario(noEmp) {
-        if (window.AppPermisos && typeof window.AppPermisos.obtenerMapa === 'function') {
-            const mapaApp = window.AppPermisos.obtenerMapa();
-            if (this.esMapaPermisosValido(mapaApp) && Object.keys(mapaApp).length > 0) {
-                return mapaApp;
+    async resolverPermisosUsuario(noEmp, forzarRed = false) {
+        if (!forzarRed) {
+            if (window.AppPermisos && typeof window.AppPermisos.obtenerMapa === 'function') {
+                const mapaApp = window.AppPermisos.obtenerMapa();
+                if (this.esMapaPermisosValido(mapaApp) && Object.keys(mapaApp).length > 0) {
+                    return mapaApp;
+                }
             }
+
+            try {
+                const rawSession = sessionStorage.getItem('sri_permisos_usuario');
+                if (rawSession) {
+                    const parsedSession = JSON.parse(rawSession);
+                    if (this.esMapaPermisosValido(parsedSession) && Object.keys(parsedSession).length > 0) {
+                        if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+                            window.AppPermisos.guardar(parsedSession);
+                        }
+                        return parsedSession;
+                    }
+                }
+                const rawLocal = localStorage.getItem('sri_permisos_usuario');
+                if (rawLocal) {
+                    const parsedLocal = JSON.parse(rawLocal);
+                    if (this.esMapaPermisosValido(parsedLocal) && Object.keys(parsedLocal).length > 0) {
+                        if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
+                            window.AppPermisos.guardar(parsedLocal);
+                        }
+                        return parsedLocal;
+                    }
+                }
+            } catch (e) { }
         }
 
-        try {
-            const rawSession = sessionStorage.getItem('sri_permisos_usuario');
-            if (rawSession) {
-                const parsedSession = JSON.parse(rawSession);
-                if (this.esMapaPermisosValido(parsedSession) && Object.keys(parsedSession).length > 0) {
-                    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
-                        window.AppPermisos.guardar(parsedSession);
-                    }
-                    return parsedSession;
-                }
-            }
-            const rawLocal = localStorage.getItem('sri_permisos_usuario');
-            if (rawLocal) {
-                const parsedLocal = JSON.parse(rawLocal);
-                if (this.esMapaPermisosValido(parsedLocal) && Object.keys(parsedLocal).length > 0) {
-                    if (window.AppPermisos && typeof window.AppPermisos.guardar === 'function') {
-                        window.AppPermisos.guardar(parsedLocal);
-                    }
-                    return parsedLocal;
-                }
-            }
-        } catch (e) { }
-
-        if (noEmp && typeof window.callAppsScript === 'function') {
+        if (noEmp && window.API && typeof window.API.obtenerMatrizSisPermisos === 'function') {
             try {
-                const respMatriz = await window.callAppsScript('obtenerMatrizSisPermisos', { numEmp: String(noEmp).trim() });
+                const respMatriz = await window.API.obtenerMatrizSisPermisos({
+                    numEmp: String(noEmp).trim(),
+                    empAutor: String(noEmp).trim(),
+                    noEmpleadoSesion: String(noEmp).trim(),
+                    usuario: String(noEmp).trim()
+                });
                 const mapa = (respMatriz && respMatriz.success && respMatriz.permisos && typeof respMatriz.permisos === 'object')
                     ? respMatriz.permisos
                     : (this.esMapaPermisosValido(respMatriz) ? respMatriz : {});
@@ -309,16 +353,24 @@ const SistemaGlobal = {
         return {};
     },
 
-    async init() {
+    async init(forzarRed = false) {
         mostrarCarga();
 
         try {
             const noEmp = this.obtenerNumeroEmpleadoActual();
 
-            const [datosReales, permisosUsuario] = await Promise.all([
-                this.asegurarCatalogosCargados(),
-                this.resolverPermisosUsuario(noEmp)
+            let [datosReales, permisosUsuario] = await Promise.all([
+                this.asegurarCatalogosCargados(forzarRed),
+                this.resolverPermisosUsuario(noEmp, true)
             ]);
+
+            const depsIniciales = datosReales?.departamentos || datosReales?.modulos || [];
+            if (depsIniciales.length === 0 && !forzarRed) {
+                datosReales = await this.asegurarCatalogosCargados(true);
+            }
+            if ((!permisosUsuario || Object.keys(permisosUsuario).length === 0) && noEmp && !forzarRed) {
+                permisosUsuario = await this.resolverPermisosUsuario(noEmp, true);
+            }
 
             this.datos = datosReales || { departamentos: [], submodulos: [], regionales: [], campos: [] };
             window.userPermisosCache = permisosUsuario;
@@ -387,8 +439,9 @@ const SistemaGlobal = {
     puedeVerEntradaPermiso(entrada) {
         if (entrada === undefined || entrada === null) return false;
         if (typeof entrada === 'object') {
-            if (entrada.ver !== undefined) return Number(entrada.ver) === 1;
             const niv = Number(entrada.nivper ?? entrada.nivPer ?? entrada.SRIPermEm ?? entrada.nivel ?? 0) || 0;
+            if (niv >= 5 || Number(entrada.poderTotal) === 1) return true;
+            if (entrada.ver !== undefined) return Number(entrada.ver) === 1;
             return niv >= 1;
         }
         return Number(entrada) >= 1;
@@ -401,6 +454,8 @@ const SistemaGlobal = {
         const permisosUsuario = this.esMapaPermisosValido(window.userPermisosCache)
             ? window.userPermisosCache
             : ((window.AppPermisos && typeof window.AppPermisos.obtenerMapa === 'function') ? window.AppPermisos.obtenerMapa() : {});
+
+        const esAdminTotal = this.tieneNivelCincoEnMapa_(permisosUsuario);
 
         const submodulosCrudos = window.allSubModulosData || (this.datos && this.datos.submodulos) || [];
         const submodulosTotales = submodulosCrudos.map(sub => ({
@@ -455,20 +510,26 @@ const SistemaGlobal = {
                 permisosUsuario[String(modId).toLowerCase()] ||
                 null;
 
-            const submodulosPermitidos = submodulosDelModulo.filter(sub => {
-                if (window.AppPermisos && typeof window.AppPermisos.puedeVerSubmodulo === 'function') {
-                    return window.AppPermisos.puedeVerSubmodulo(modId, sub.SRISubMId);
-                }
-                if (!permisosMod) return false;
-                if (typeof permisosMod === 'object') {
-                    const entradaSub = permisosMod[sub.SRISubMId] ?? permisosMod[Number(sub.SRISubMId)] ?? permisosMod[String(sub.SRISubMId)];
-                    return this.puedeVerEntradaPermiso(entradaSub);
-                }
-                return this.puedeVerEntradaPermiso(permisosMod);
-            });
+            const submodulosPermitidos = esAdminTotal
+                ? submodulosDelModulo
+                : submodulosDelModulo.filter(sub => {
+                    if (window.AppPermisos && typeof window.AppPermisos.puedeVerSubmodulo === 'function') {
+                        return window.AppPermisos.puedeVerSubmodulo(modId, sub.SRISubMId);
+                    }
+                    if (!permisosMod) return false;
+                    if (typeof permisosMod === 'object') {
+                        const entradaSub = permisosMod[sub.SRISubMId] ?? permisosMod[Number(sub.SRISubMId)] ?? permisosMod[String(sub.SRISubMId)];
+                        return this.puedeVerEntradaPermiso(entradaSub);
+                    }
+                    return this.puedeVerEntradaPermiso(permisosMod);
+                });
 
-            if (submodulosPermitidos.length > 0) {
+            if (esAdminTotal || submodulosPermitidos.length > 0) {
                 const destinoSlug = (claveDep || modId).toLowerCase();
+                const textoSubmodulos = submodulosPermitidos.length > 0
+                    ? `${submodulosPermitidos.length} submódulos disponibles`
+                    : 'Acceso total disponible';
+
                 htmlAcumulado += `
                 <button onclick="seleccionarModulo('${destinoSlug}', '${modId}', this)" 
                     class="area-btn border-stone-200 flex flex-col items-center justify-center p-6 rounded-xl border hover:border-[#249444] hover:bg-emerald-50/50 transition-all text-center cursor-pointer group shadow-sm bg-white">
@@ -476,7 +537,7 @@ const SistemaGlobal = {
                         ${iconoSvgHtml}
                     </div>
                     <span class="uppercase text-xs font-bold text-stone-700 group-hover:text-[#249444] tracking-wide">${nombreDepReal}</span>
-                    <span class="text-[10px] text-stone-400 mt-1">${submodulosPermitidos.length} submódulos disponibles</span>
+                    <span class="text-[10px] text-stone-400 mt-1">${textoSubmodulos}</span>
                 </button>`;
             }
         });
@@ -658,7 +719,10 @@ function seleccionarModulo(claveDep, modId, elementoBtn) {
 // ==========================================
 // 4. DISPARADOR ÚNICO DE INICIO
 // ==========================================
-document.addEventListener('DOMContentLoaded', () => {
+function arrancarAppGlobal_() {
+    if (window.__sriAppIniciada) return;
+    window.__sriAppIniciada = true;
+
     AuthGuard.verificarAcceso();
 
     const deptoGuardado = sessionStorage.getItem('depto_activo');
@@ -666,7 +730,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!urlParams.get('depto') && deptoGuardado && window.location.pathname.includes('main.html')) {
         window.history.replaceState({}, '', `main.html?depto=${deptoGuardado}`);
     }
-});
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', arrancarAppGlobal_);
+} else {
+    arrancarAppGlobal_();
+}
 
 // ==========================================
 // UTILIDAD CENTRALIZADA PARA SUBMÓDULOS DINÁMICOS
@@ -897,12 +967,12 @@ async function guardarNuevaPassword(event) {
     }
 
     try {
-        if (typeof window.callAppsScript !== 'function') {
+        if (!window.API || typeof window.API.cambiarPasswordUsuario !== 'function') {
             mostrarMensajePassword('No está disponible el servicio de conexión.', false);
             return;
         }
 
-        const resp = await window.callAppsScript('cambiarPasswordUsuario', {
+        const resp = await window.API.cambiarPasswordUsuario({
             numEmp: noEmp,
             noEmp: noEmp,
             passActual: passActual,

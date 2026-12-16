@@ -3,10 +3,63 @@
 // ==========================================
 async function invocarBackendSis(action, payload = {}) {
     try {
-        if (typeof window.callAppsScript === 'function') {
-            return await window.callAppsScript(action, payload);
+        const accionLimpia = String(action || '').trim();
+        const datos = (payload && typeof payload === 'object') ? payload : {};
+
+        if (!window.API) {
+            throw new Error("El objeto global window.API no está disponible.");
         }
-        throw new Error("La función global callAppsScript no está disponible.");
+
+        if (accionLimpia === 'obtenerDatosSistema') {
+            const [catRes, camRes] = await Promise.all([
+                window.API.obtenerCatalogoGral({ estatus: 'ACTIVO', ...datos }),
+                window.API.obtenerCamposPorRegional({ estatus: 'ACTIVO', ...datos })
+            ]);
+
+            if (!catRes?.success && !camRes?.success) {
+                throw new Error(catRes?.message || camRes?.message || "Error al cargar catálogos del sistema.");
+            }
+
+            return {
+                success: true,
+                regionales: catRes?.regionales || [],
+                campos: camRes?.data || catRes?.campos || [],
+                centros: camRes?.data || catRes?.campos || [],
+                sitios: catRes?.sitios || [],
+                departamentos: catRes?.departamentos || [],
+                puestos: catRes?.puestos || [],
+                submodulos: catRes?.submodulos || []
+            };
+        }
+
+        if (accionLimpia === 'obtenerPersonalSQL' || accionLimpia === 'obtenerPersonal') {
+            const lista = await window.API.obtenerPersonal({
+                estatus: 'TODOS',
+                ...datos
+            });
+            return {
+                success: true,
+                data: Array.isArray(lista) ? lista : []
+            };
+        }
+
+        if (accionLimpia === 'guardarPermisos') {
+            return await window.API.guardarPermisos(datos);
+        }
+
+        if (accionLimpia === 'obtenerPermisosColaborador') {
+            return await window.API.obtenerPermisosColaborador(datos);
+        }
+
+        if (accionLimpia === 'obtenerMatrizSisPermisos') {
+            return await window.API.obtenerMatrizSisPermisos(datos);
+        }
+
+        if (typeof window.API[accionLimpia] === 'function') {
+            return await window.API[accionLimpia](datos);
+        }
+
+        throw new Error(`Acción no soportada en invocarBackendSis: ${accionLimpia}`);
     } catch (err) {
         console.error(`❌ Error en invocarBackendSis [${action}]:`, err);
         throw err;
@@ -41,8 +94,58 @@ function filtrarEmpleadosPorRegionSis_(empleados) {
     });
 }
 
-// Variable de control para evitar llamadas simultáneas duplicadas
 let _cargandoPermisosEnCurso = false;
+window._deptosPermisosExpandidos = window._deptosPermisosExpandidos || new Set();
+
+function actualizarFlechaDeptoPermisos_(idMod, expandido) {
+    const flecha = document.getElementById(`flecha-depto-perm-${idMod}`);
+    if (flecha) {
+        flecha.textContent = expandido ? '▾' : '▸';
+    }
+}
+
+function toggleDeptoPermisosSis(idMod) {
+    const clave = String(idMod || '').trim();
+    if (!clave) return;
+
+    const expandidos = window._deptosPermisosExpandidos;
+    const abrir = !expandidos.has(clave);
+    if (abrir) {
+        expandidos.add(clave);
+    } else {
+        expandidos.delete(clave);
+    }
+
+    document.querySelectorAll(`.fila-sub-permiso[data-depto-grupo="${clave}"]`).forEach(tr => {
+        tr.classList.toggle('hidden', !abrir);
+    });
+    actualizarFlechaDeptoPermisos_(clave, abrir);
+}
+
+function alternarTodosDeptosPermisosSis() {
+    const grupos = Array.from(document.querySelectorAll('[data-depto-toggle]'));
+    if (grupos.length === 0) return;
+
+    const ids = grupos.map(el => String(el.getAttribute('data-depto-toggle') || '').trim()).filter(Boolean);
+    const expandidos = window._deptosPermisosExpandidos;
+    const todosAbiertos = ids.length > 0 && ids.every(id => expandidos.has(id));
+
+    expandidos.clear();
+    if (!todosAbiertos) {
+        ids.forEach(id => expandidos.add(id));
+    }
+
+    ids.forEach(id => {
+        const abrir = !todosAbiertos;
+        document.querySelectorAll(`.fila-sub-permiso[data-depto-grupo="${id}"]`).forEach(tr => {
+            tr.classList.toggle('hidden', !abrir);
+        });
+        actualizarFlechaDeptoPermisos_(id, abrir);
+    });
+}
+
+window.toggleDeptoPermisosSis = toggleDeptoPermisosSis;
+window.alternarTodosDeptosPermisosSis = alternarTodosDeptosPermisosSis;
 
 async function cargarDatosPermisosConCatalogos() {
     if (_cargandoPermisosEnCurso) {
@@ -56,15 +159,31 @@ async function cargarDatosPermisosConCatalogos() {
     }
 
     const { emp } = obtenerSesionOperadorSis_();
-    const payloadSesion = emp ? { empAutor: emp, noEmpleadoSesion: emp, usuario: emp } : {};
+    const payloadSesion = emp ? { empAutor: emp, noEmpleadoSesion: emp } : {};
 
     try {
-        if (!window._catPuestos || window._catPuestos.length === 0 || !window._catDepartamentos || window._catDepartamentos.length === 0) {
+        const faltanCatalogos =
+            !Array.isArray(window._catPuestos) || window._catPuestos.length === 0 ||
+            !Array.isArray(window._catDepartamentos) || window._catDepartamentos.length === 0 ||
+            !Array.isArray(window.allSubModulosData) || window.allSubModulosData.length === 0;
+
+        if (faltanCatalogos) {
             const dataSys = await invocarBackendSis('obtenerDatosSistema', payloadSesion);
-            window._catDepartamentos = dataSys?.departamentos || dataSys?.deptos || [];
-            window._catPuestos = dataSys?.puestos || dataSys?.catPuestos || [];
-            window._catRegs = dataSys?.regionales || dataSys?.regiones || dataSys?.regs || [];
-            window._catCentros = dataSys?.campos || dataSys?.centros || dataSys?.catCentros || [];
+            if (Array.isArray(dataSys?.departamentos) && dataSys.departamentos.length > 0) {
+                window._catDepartamentos = dataSys.departamentos;
+            }
+            if (Array.isArray(dataSys?.puestos) && dataSys.puestos.length > 0) {
+                window._catPuestos = dataSys.puestos;
+            }
+            if (Array.isArray(dataSys?.regionales) && dataSys.regionales.length > 0) {
+                window._catRegs = dataSys.regionales;
+            }
+            if (Array.isArray(dataSys?.campos) && dataSys.campos.length > 0) {
+                window._catCentros = dataSys.campos;
+            }
+            if (Array.isArray(dataSys?.submodulos)) {
+                window.allSubModulosData = dataSys.submodulos;
+            }
             window.datosSistema = dataSys;
         }
 
@@ -93,10 +212,8 @@ async function cargarDatosPermisosConCatalogos() {
             } else {
                 throw new Error("La función renderizarTarjetasPermisosSis no está disponible en window.");
             }
-        } else {
-            if (tbody) {
-                tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-stone-400 italic text-xs">No se encontraron registros para mostrar.</td></tr>`;
-            }
+        } else if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-stone-400 italic text-xs">No se encontraron registros para mostrar.</td></tr>`;
         }
     } catch (err) {
         console.error("❌ Error crítico en cargarDatosPermisosConCatalogos:", err);
@@ -133,21 +250,27 @@ function togglePermisosAdministrador(masterCheckbox) {
     checkboxes.forEach(chk => {
         chk.checked = masterCheckbox.checked;
     });
+    window._esAdminGeneralGlobal = Boolean(masterCheckbox.checked);
 }
 
 function actualizarEstadoCheckboxAdminGeneral() {
     const chkAdmin = document.getElementById('chk-admin-general');
     if (!chkAdmin) return;
 
-    if (window._esAdminGeneralGlobal === true) {
-        chkAdmin.checked = true;
-    } else {
-        chkAdmin.checked = false;
+    const checkboxes = Array.from(document.querySelectorAll('.chk-permiso'));
+    if (checkboxes.length === 0) {
+        chkAdmin.checked = Boolean(window._esAdminGeneralGlobal);
+        return;
     }
+
+    const todosMarcados = checkboxes.every(chk => chk.checked);
+    chkAdmin.checked = todosMarcados;
+    window._esAdminGeneralGlobal = todosMarcados;
 }
 
 async function guardarMatrizPermisosSis(noEmp) {
-    const btnGuardar = document.querySelector(`button[onclick*="guardarMatrizPermisosSis('${noEmp}')"]`);
+    const empDestino = String(noEmp || '').trim();
+    const btnGuardar = document.querySelector(`button[onclick*="guardarMatrizPermisosSis('${empDestino}')"]`);
     let contenidoOriginalBtn = "";
 
     if (btnGuardar) {
@@ -170,9 +293,10 @@ async function guardarMatrizPermisosSis(noEmp) {
     const permisosEstructura = {};
 
     checkboxes.forEach(chk => {
-        const depto = chk.getAttribute('data-depto');
-        const submodulo = chk.getAttribute('data-submodulo');
-        const tipo = chk.getAttribute('data-tipo');
+        const depto = String(chk.getAttribute('data-depto') || '').trim();
+        const submodulo = String(chk.getAttribute('data-submodulo') || '').trim();
+        const tipo = String(chk.getAttribute('data-tipo') || '').trim();
+        if (!depto || !submodulo || !tipo) return;
 
         if (!permisosEstructura[depto]) permisosEstructura[depto] = {};
         if (!permisosEstructura[depto][submodulo]) {
@@ -203,9 +327,11 @@ async function guardarMatrizPermisosSis(noEmp) {
 
     const { emp } = obtenerSesionOperadorSis_();
     const payload = {
-        numEmp: noEmp,
+        numEmp: empDestino,
+        SRIEmpNum: empDestino,
+        noEmp: empDestino,
         permisos: permisosEstructura,
-        ...(emp ? { empAutor: emp, noEmpleadoSesion: emp, usuario: emp } : {})
+        ...(emp ? { empAutor: emp, noEmpleadoSesion: emp } : {})
     };
 
     try {
